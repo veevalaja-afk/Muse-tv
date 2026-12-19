@@ -56,18 +56,18 @@ README.md               это описание
    этой папки (корень репозитория = корень приложения, папки `muse/` нет).
 2. Включить GitHub Pages: Settings → Pages → Source: Deploy from a branch,
    ветка `main`, папка `/ (root)`.
-3. Завести отдельный поддомен DuckDNS (например, `musetv.duckdns.org`) и
+3. Завести отдельный поддомен DuckDNS (например, `veemuse.duckdns.org`) и
    направить его CNAME-записью на `<логин>.github.io`.
 4. В Settings → Pages указать Custom domain — этот поддомен.
    **Enforce HTTPS НЕ включать**: Media Station X в стартовом параметре
    принимает только http-адрес, поэтому сайт должен отдаваться по HTTP.
-5. **Заменить placeholder-домен** `musetv.duckdns.org` в
+5. **Заменить placeholder-домен** `veemuse.duckdns.org` в
    `msx/start.json` на реальный поддомен, если он будет другим
    (параметр `menu:request:interaction:start@http://<поддомен>/msx/plugin.html`).
    MSX требует в параметре абсолютный адрес плагина, относительный путь
    там не используется.
 6. Стартовый параметр в телевизоре: **`<поддомен>.duckdns.org`**
-   (например, `musetv.duckdns.org`; MSX сам добавит `/msx/start.json`).
+   (например, `veemuse.duckdns.org`; MSX сам добавит `/msx/start.json`).
 
 Совместимость со старым приложением сохранена: файл плейлиста по коду
 ищется сначала в своём `msx/codes/`, затем по абсолютному адресу
