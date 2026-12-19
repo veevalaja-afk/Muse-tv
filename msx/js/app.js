@@ -717,16 +717,12 @@
         if (!/^(video|audio):/.test(start.action)) return act(start.action, start.data); // VLC и т.п.
         if (fromOver) {
             // Из меню ▲ нельзя запускать поверх старого плеера: MSX тогда не присылает
-            // «background» при выходе, и канал играет фоном. Закрыть плеер и меню,
-            // затем запустить канал как из обычного меню.
-            // Сначала закрыть само меню (вернуться в плеер), потом плеер, потом запуск.
-            keepUntil = new Date().getTime() + 4000; playingCh = -1;
-            act("back");
-            setTimeout(function () {
-                act("player:eject");
-                act("back");
-                setTimeout(function () { act("playlist:data", { items: items }); }, 700);
-            }, 500);
+            // «background» при выходе, и канал играет фоном. Вернуться в плеер —
+            // обработчик возврата (fg/tact) закроет плеер и запустит этот канал заново,
+            // как из обычного меню.
+            overOpen = true;
+            pendingItems = items;
+            act("player:show");
             return;
         }
         act("playlist:data", { items: items });
@@ -1468,6 +1464,7 @@
 
     /* ------------------------ Обработчик MSX ------------------------------ */
     var lastList = null; // последний открытый список каналов (id запроса)
+    var pendingItems = null; // канал, выбранный в меню ▲: запустить после закрытия плеера
     var keepUntil = 0; // ▲ — следующий уход плеера в фон не останавливает видео
     var playingCh = -1; // канал, который играет (в том числе фоном после ▲)
     var overOpen = false; // открыто меню поверх плеера (▲); «fg» от видеоплагина — снова только видео
@@ -1506,6 +1503,11 @@
                 keepUntil = new Date().getTime() + 3000; playingCh = -1;
                 act("player:eject");
                 act("back");
+                if (pendingItems) {
+                    var next = pendingItems;
+                    pendingItems = null;
+                    setTimeout(function () { act("playlist:data", { items: next }); }, 700);
+                }
                 return;
             }
             if (!d) return;
