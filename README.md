@@ -1,4 +1,4 @@
-# Muse TV 0.9.0 — IPTV-плеер для Media Station X
+# Muse TV 0.9.1 — IPTV-плеер для Media Station X
 
 Приложение для телевизоров с Media Station X (MSX): показывает каналы из
 M3U-плейлистов пользователя. Версия 0.4.0 — полная копия IPTV Player

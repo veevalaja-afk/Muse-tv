@@ -117,20 +117,7 @@ function IptvVideo() {
     function clearPic() { if (picTimer) { clearTimeout(picTimer); picTimer = null; } }
 
     function onWaiting() { TVXVideoPlugin.startLoading(); }
-    /** Замер: от открытия страницы видео до первой картинки (Настройки → Замеры скорости). */
-    var perfT0 = (window.performance && performance.timing && performance.timing.navigationStart) || new Date().getTime(), perfDone = false;
-    function perfVideo() {
-        if (perfDone) return;
-        perfDone = true;
-        try {
-            var l = JSON.parse(localStorage.getItem("perf.video") || "[]");
-            l.unshift({ ms: new Date().getTime() - perfT0, x: engine, at: new Date().getTime() });
-            if (l.length > 50) l.length = 50;
-            localStorage.setItem("perf.video", JSON.stringify(l));
-        } catch (e) { }
-    }
     function onPlaying() {
-        perfVideo();
         TVXVideoPlugin.stopLoading();
         TVXVideoPlugin.setState(TVXVideoState.PLAYING);
         // Звук есть, а картинки нет -> видеокодек не принят. Пробуем встроенный плеер.

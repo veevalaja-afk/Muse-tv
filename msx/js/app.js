@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.9.0";
+    var VERSION = "0.9.1";
     var BASE = window.location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");
     var SELF = window.location.href.replace(/[?#].*$/, ""); // plugin.html (или тестовая копия)
     /* Оформление как в Android-версии: тёмно-синий фон, карточки #262E42, акцент красный. */
@@ -116,21 +116,9 @@
         del: function (k) { try { localStorage.removeItem(NS + k); } catch (e) { } }
     };
 
-    /* ------------------------------- Замеры ------------------------------- */
-    // Время запуска, открытия списков и включения канала — чтобы сравнивать версии
-    // (Настройки → Замеры скорости). Хранятся последние 100 записей.
-    var PAGE_T0 = (window.performance && performance.timing && performance.timing.navigationStart) || new Date().getTime();
-    function tnow() { return new Date().getTime(); }
-    function kb(n) { return n >= 1024 ? Math.round(n / 1024) + " КБ" : n + " Б"; }
-    var Perf = {
-        started: false,
-        add: function (k, ms, x) {
-            var l = Store.get("perf", []);
-            l.unshift({ k: k, ms: Math.round(ms), x: x || "", at: tnow(), v: VERSION });
-            if (l.length > 100) l.length = 100;
-            Store.set("perf", l);
-        }
-    };
+    // Замеры скорости (0.7–0.9) убраны: стереть их записи, если остались.
+    Store.del("perf");
+    try { localStorage.removeItem("perf.video"); } catch (e) { }
 
     function playlists() { return EFIR_APP ? [EFIR] : Store.get("playlists", []); }
     function savePlaylists(list) { if (!EFIR_APP) Store.set("playlists", list); }
@@ -356,11 +344,9 @@
         var id = currentId(), meta = playlistById(id), cached;
         if (!meta) { PL = null; return cb(null); }
         if (PL && PL.id === id && !force) return cb(null);
-        var t0 = tnow();
         cached = force ? null : Store.get("raw." + id, null);
         if (cached) {
             setPlaylist(id, cached);
-            Perf.add("pl", tnow() - t0, "из памяти, " + (PL ? PL.channels.length : 0) + " кан., " + kb(cached.length));
             cb(null);
             if (!refreshed[id]) { refreshed[id] = true; download(meta, true); }
             return;
@@ -369,14 +355,13 @@
     }
     /** Свежая копия плейлиста. В фоне — без сообщений, сохраняется к следующему запуску. */
     function download(meta, background, cb) {
-        var t0 = tnow();
         http(meta.url, 40000, function (err, text) {
             if (err || !/#EXTINF/i.test(text || "")) {
                 if (!background) cb(err || "это не плейлист M3U");
                 return;
             }
             if (!Store.set("raw." + meta.id, text)) Store.del("raw." + meta.id);
-            if (!background) { setPlaylist(meta.id, text); Perf.add("pl", tnow() - t0, "из сети, " + (PL ? PL.channels.length : 0) + " кан., " + kb(text.length)); cb(null); }
+            if (!background) { setPlaylist(meta.id, text); cb(null); }
         });
     }
 
@@ -452,10 +437,8 @@
             this.waiters.push(cb);
             if (this.loading) return;
             this.loading = true;
-            var t0 = tnow(), hadIndex = !!this.index;
             function done() {
                 var w = self.waiters; self.waiters = []; self.loading = false;
-                Perf.add("epg", tnow() - t0, (self.now ? "" : "не загрузилась, ") + (hadIndex ? "только «сейчас»" : "индекс + «сейчас»"));
                 self.bind();
                 for (var i = 0; i < w.length; i++) w[i]();
             }
@@ -681,7 +664,7 @@
         act("reload:menu");
     }
     function playFromList(i) {
-        var items = [], k, src, it, start = null, t0 = tnow();
+        var items = [], k, src, it, start = null;
         for (k = 0; k < shownList.length; k++) {
             src = shownList[k];
             if (!/^c\d+$/.test(src.id || "")) continue;
@@ -691,9 +674,7 @@
         }
         if (!start) return;
         if (!/^(video|audio):/.test(start.action)) return act(start.action, start.data); // VLC и т.п.
-        var t1 = tnow();
         act("playlist:data", { items: items });
-        Perf.add("play", tnow() - t0 , "передано в плеер " + items.length + " шт., " + kb(JSON.stringify(items).length) + ", отправка " + (tnow() - t1) + " мс");
     }
     /** Пункт для плеера из карточки списка: кнопки плеера и ссылка — по свежей программе. */
     function playItem(src) {
@@ -963,36 +944,9 @@
                 { id: "player", icon: "smart-display", label: "Видеоплеер", extensionLabel: PLAYER_NAMES[playerMode()], action: "interaction:commit", data: { a: "player" } },
                 { icon: "refresh", label: EFIR_APP ? "Обновить список каналов" : "Обновить плейлист", action: "interaction:commit", data: { a: "plreload" } },
                 { icon: "event-note", label: "Обновить программу передач", action: "interaction:commit", data: { a: "epgreload" } },
-                { icon: "speed", label: "Замеры скорости", action: "content:" + req("perf") },
                 { icon: "help-outline", label: "О программе", action: "content:" + req("about") }
             ]
         };
-    }
-    /** Настройки → Замеры скорости: последние записи (свежие сверху). */
-    var PERF_NAMES = { start: "Запуск до меню", pl: "Плейлист", epg: "Программа передач", list: "Открытие списка", play: "OK → плеер", video: "Видео до картинки" };
-    function perfContent() {
-        var l = Store.get("perf", []), v = [], items = [], k, e, d;
-        try { v = JSON.parse(localStorage.getItem("perf.video") || "[]"); } catch (x) { }
-        for (k = 0; k < v.length; k++) l.push({ k: "video", ms: v[k].ms, x: v[k].x, at: v[k].at, v: v[k].v });
-        l.sort(function (a, b) { return b.at - a.at; });
-        // Сверху — последнее значение каждого вида (их иначе вытесняют частые «Открытие списка»), ниже — вся история.
-        var kinds = ["start", "pl", "epg", "play", "video"], seen = {}, top = [];
-        for (k = 0; k < l.length; k++) if (kinds.indexOf(l[k].k) >= 0 && !seen[l[k].k]) { seen[l[k].k] = true; top.push(l[k]); }
-        top.sort(function (a, b) { return kinds.indexOf(a.k) - kinds.indexOf(b.k); });
-        if (top.length) l = top.concat([{ sep: true }], l);
-        for (k = 0; k < l.length && k < 100; k++) {
-            e = l[k];
-            if (e.sep) { items.push({ icon: "history", label: "{col:msx-white-soft}История — свежие сверху{col}", extensionLabel: "", action: "back" }); continue; }
-            d = new Date(e.at);
-            items.push({
-                label: "{col:msx-white-soft}" + two(d.getHours()) + ":" + two(d.getMinutes()) + ":" + two(d.getSeconds()) + "{col} " + (PERF_NAMES[e.k] || e.k) + ": {col:msx-white}" + e.ms + " мс{col}",
-                extensionLabel: esc(e.x) + (e.v ? " · " + esc(e.v) : ""),
-                action: "back"
-            });
-        }
-        if (!items.length) items.push({ icon: "info", label: "Замеров пока нет: откройте меню, список, включите канал", action: "back" });
-        items.unshift({ icon: "delete", label: "Очистить замеры", extensionLabel: "", action: "interaction:commit", data: { a: "perfclr" } });
-        return { type: "list", headline: "Замеры скорости", extension: CLOCK, cache: false, template: { type: "control", layout: "0,0,12,1" }, items: items };
     }
     /** Настройки → Редактировать избранное: OK на канале — ввести новый номер. */
     function favEditContent() {
@@ -1361,12 +1315,6 @@
                 act("update:content:clockpos", { extensionLabel: CLOCK_NAMES[on] });
                 ok("Часы: " + CLOCK_NAMES[on]);
                 break;
-            case "perfclr":
-                Store.del("perf");
-                try { localStorage.removeItem("perf.video"); } catch (x) { }
-                ok("Замеры очищены");
-                act("reload:content");
-                break;
             case "epgreload":
                 Epg.index = null; Epg.now = null; Epg.full = {}; Epg.fullOrder = [];
                 if (PL) PL.bound = null;
@@ -1422,18 +1370,7 @@
             var parts = String(dataId).split("."), kind = parts[0];
             if (kind === "list") lastList = dataId;
             // Свой фон у каждого экрана (у панелей MSX его не показывает).
-            var t0 = tnow();
-            function callback(r) {
-                if (r && !r.background) r.background = BG;
-                var t1 = tnow();
-                reply(r);
-                if (r && (kind === "menu" || kind === "start") && !Perf.started) {
-                    Perf.started = true;
-                    Perf.add("start", t1 - PAGE_T0, "запрос меню " + (t1 - t0) + " мс");
-                } else if (r && kind === "list") {
-                    Perf.add("list", t1 - t0, esc(r.headline) + ": " + (r.items ? r.items.length : 0) + " шт., " + kb(JSON.stringify(r).length));
-                }
-            }
+            function callback(r) { if (r && !r.background) r.background = BG; reply(r); }
             /**
              * Плейлист загружен — строим экран. Программу передач ждём не дольше epgWait мс
              * (меню её не ждёт совсем): раньше список ждал её до минуты, если сервер программы медленный.
@@ -1494,8 +1431,6 @@
                         return callback(hiddenChannelsContent());
                     case "about":
                         return callback(aboutContent());
-                    case "perf":
-                        return callback(perfContent());
                     case "play": // resolve соседнего канала в плеере (фон не подставляем — это не экран)
                         return loadPlaylist(false, function () { reply(resolvePlay(parseInt(parts[1], 10))); });
                 }
