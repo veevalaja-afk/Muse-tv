@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.8.1";
+    var VERSION = "0.9.0";
     var BASE = window.location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");
     var SELF = window.location.href.replace(/[?#].*$/, ""); // plugin.html (или тестовая копия)
     /* Оформление как в Android-версии: тёмно-синий фон, карточки #262E42, акцент красный. */
@@ -685,8 +685,8 @@
         for (k = 0; k < shownList.length; k++) {
             src = shownList[k];
             if (!/^c\d+$/.test(src.id || "")) continue;
-            it = playItem(src);
-            if (src.id === "c" + i) { it.focus = true; start = it; }
+            if (src.id === "c" + i) { it = playItem(src); it.focus = true; start = it; }
+            else it = lazyItem(src);
             items.push(it);
         }
         if (!start) return;
@@ -700,6 +700,24 @@
         var i = parseInt(src.id.substring(1), 10), ch = PL.channels[i], num = src.title.replace(/\..*$/, "");
         var it = { title: src.title, playerLabel: num + ". " + esc(ch.n), image: src.image, icon: src.icon, properties: liveProps(ch, i) };
         return setPlay(it, ch.u, ch, liveLine(ch));
+    }
+    /**
+     * Соседний канал для плеера — без ссылки и кнопок: MSX спросит их у нас (resolve), только когда
+     * на этот канал переключатся. Раньше на категорию в 554 канала в плеер уходило ~785 КБ.
+     * Каналы «во внешнем плеере» (VLC) — целиком: resolve умеет только видео.
+     */
+    function lazyItem(src) {
+        var i = parseInt(src.id.substring(1), 10), ch = PL.channels[i];
+        if (playerMode() === "ext" || isExt(ch)) return playItem(src);
+        return { title: src.title, playerLabel: src.title.replace(/\..*$/, "") + ". " + esc(ch.n), image: src.image, icon: src.icon, action: "video:resolve:" + req("play." + i) };
+    }
+    /** Ответ на resolve: ссылка (то, что после «video:») и кнопки плеера по свежей программе. */
+    function resolvePlay(i) {
+        var ch = PL && PL.channels[i], it;
+        if (!ch) return { error: "Канал не найден — откройте список заново" };
+        it = setPlay({ properties: liveProps(ch, i) }, ch.u, ch, liveLine(ch));
+        if (!/^video:/.test(it.action)) return { error: "Этот канал открывается во внешнем плеере" };
+        return { url: it.action.substring(6), properties: it.properties };
     }
     /** Программа пришла позже списка — обновить колонку справа у выбранного канала. */
     var EPG_WAIT = 2500, lastSel = -1;
@@ -1478,6 +1496,8 @@
                         return callback(aboutContent());
                     case "perf":
                         return callback(perfContent());
+                    case "play": // resolve соседнего канала в плеере (фон не подставляем — это не экран)
+                        return loadPlaylist(false, function () { reply(resolvePlay(parseInt(parts[1], 10))); });
                 }
             } catch (e) {
                 return callback(errorContent("Ошибка: " + e.message));
