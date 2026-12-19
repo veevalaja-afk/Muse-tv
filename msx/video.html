@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta name="referrer" content="no-referrer">
+    <title>Muse TV — плеер</title>
+    <style>
+        html, body { margin: 0; padding: 0; background: #000; width: 100%; height: 100%; overflow: hidden; }
+        video { width: 100%; height: 100%; }
+    </style>
+    <!-- hls.js 1.7.4 лежит рядом в js/lib; tvx-plugin грузится с сайта автора MSX, как в существующем приложении. -->
+    <script type="text/javascript" src="//msx.benzac.de/js/tvx-plugin.min.js"></script>
+    <script type="text/javascript" src="js/lib/hls-1.7.4.min.js"></script>
+    <script type="text/javascript" src="js/video.js?v=0.1.2"></script>
+</head>
+<body>
+    <video id="v" autoplay></video>
+</body>
+</html>
