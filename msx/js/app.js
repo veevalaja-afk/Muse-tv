@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.6.0";
+    var VERSION = "0.6.1";
     var BASE = window.location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");
     var SELF = window.location.href.replace(/[?#].*$/, ""); // plugin.html (или тестовая копия)
     /* Оформление как в Android-версии: тёмно-синий фон, карточки #262E42, акцент красный. */
@@ -508,6 +508,15 @@
     var WD = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
     var MON = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
     function two(n) { return n < 10 ? "0" + n : "" + n; }
+    /** Обрезать до n символов с «…» (по границе слова, если она недалеко). */
+    var FOOTER_MAX = 42;
+    function oneLine(t, n) {
+        t = String(t).replace(/\s+/g, " ").replace(/^\s+|\s+$/g, "");
+        if (t.length <= n) return t;
+        var cut = t.substring(0, n - 1), sp = cut.lastIndexOf(" ");
+        if (sp > n * 0.6) cut = cut.substring(0, sp);
+        return cut.replace(/[\s.,:;–—-]+$/, "") + "…";
+    }
     function hm(min) { var d = new Date(min * 60000); return two(d.getHours()) + ":" + two(d.getMinutes()); }
     function dur(min) { return min >= 60 ? Math.floor(min / 60) + " ч " + (min % 60 ? (min % 60) + " мин" : "") : min + " мин"; }
     /** Полночь (в минутах) дня со сдвигом off от сегодняшнего. */
@@ -606,7 +615,9 @@
         var it = {
             id: "c" + i,
             title: num + ". " + esc(ch.n) + (isFav(ch) ? " {ico:msx-yellow:star}" : ""),
-            titleFooter: nn.cur ? "{col:msx-white-soft}" + hm(nn.cur[0]) + "{col} " + esc(nn.cur[2]) : (ch.a > 0 ? "{ico:history} архив " + ch.a + " дн." : ""),
+            // Одна строка: длинное название передачи переносилось на 2-ю строку, и номер с названием канала
+            // уезжали за верхний край карточки (MSX прижимает текст к низу). Полное название — в колонке справа.
+            titleFooter: nn.cur ? "{col:msx-white-soft}" + hm(nn.cur[0]) + "{col} " + oneLine(esc(nn.cur[2]), FOOTER_MAX) : (ch.a > 0 ? "{ico:history} архив " + ch.a + " дн." : ""),
             image: logo || null,
             imageFiller: "fit",
             playerLabel: num + ". " + esc(ch.n),
