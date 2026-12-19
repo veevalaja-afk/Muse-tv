@@ -1479,7 +1479,7 @@
                 // Страница открыта из плеера, поэтому «Назад» с неё возвращает к каналу на весь экран,
                 // а не уходит по страницам MSX (так было в 0.11, когда делали просто «back»).
                 keepUntil = new Date().getTime() + 5000;
-                act("menu:" + req("over"));
+                act("player:menu:" + req("over"));
                 return;
             }
             if (data && data.message) info("DBG " + data.message + " keep=" + (keepUntil - new Date().getTime()) + " over=" + overOpen);
