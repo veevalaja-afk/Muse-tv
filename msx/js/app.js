@@ -699,17 +699,6 @@
         ok((on ? "Добавлено в избранное: " : "Убрано из избранного: ") + ch.n);
         act("reload:menu");
     }
-    /**
-     * После меню поверх плеера (▲) MSX держит плеер «над страницей»: «Назад» из плеера уже не уводит видео в фон,
-     * и канал продолжал бы играть за страницами. Поэтому канал запускаем заново, как обычным OK из меню:
-     * остановить, вернуться на страницу меню и включить список. Один уход в фон при остановке пропускаем.
-     */
-    function restartClean(items) {
-        keepUntil = new Date().getTime() + 3000;
-        act("player:eject");
-        setTimeout(function () { act("back"); }, 300);
-        setTimeout(function () { act("playlist:data", { items: items }); }, 900);
-    }
     function playFromList(i) {
         var items = [], k, src, it, start = null;
         // Меню поверх плеера (▲): сначала закрыть его — иначе страницы копились бы под плеером.
@@ -727,7 +716,6 @@
         if (!start) return;
         if (!/^(video|audio):/.test(start.action)) return act(start.action, start.data); // VLC и т.п.
         playingItems = items;
-        if (fromOver) return restartClean(items);
         act("playlist:data", { items: items });
     }
     /** Пункт для плеера из карточки списка: кнопки плеера и ссылка — по свежей программе. */
