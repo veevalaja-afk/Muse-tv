@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.10.0";
+    var VERSION = "0.11.0";
     var BASE = window.location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");
     var SELF = window.location.href.replace(/[?#].*$/, ""); // plugin.html (или тестовая копия)
     /* Оформление как в Android-версии: тёмно-синий фон, карточки #262E42, акцент красный. */
@@ -701,6 +701,8 @@
     }
     function playFromList(i) {
         var items = [], k, src, it, start = null;
+        // Этот канал уже играет фоном (ушли из плеера по ▲) — просто вернуть его на весь экран.
+        if (i === playingCh) return act("player:show");
         for (k = 0; k < shownList.length; k++) {
             src = shownList[k];
             if (!/^c\d+$/.test(src.id || "")) continue;
@@ -1090,7 +1092,7 @@
                         "{ico:live-tv} OK на канале — смотреть. В списке каналов: долгое OK — добавить / убрать из избранного.{br}В плеере: ◄ ► — соседние каналы, ▲ — список, ▼ — программа, цифры — номер канала, OK — панель,{br}",
                         "{ico:event-note} кнопка «программа» в панели — передачи по дням: ● эфир, {ico:history} запись, {ico:schedule} будущая.{br}",
                         "{ico:star} Избранное — кнопка ★ в панели плеера или в программе канала; номера — Настройки → «Редактировать избранное». Категории скрываются в настройках.{br}",
-                        "{ico:visibility-off} Кнопка рядом с ⏏ в панели плеера — скрыть канал. ▲ — список каналов поверх идущего канала, «Назад» его скрывает. «Назад» в плеере — выйти и остановить.{br}",
+                        "{ico:visibility-off} Кнопка рядом с ⏏ в панели плеера — скрыть канал. ▲ — к меню, канал играет фоном: ◄ — категории, ► — каналы, OK на другом канале — переключить, на этом же — вернуться к нему. «Назад» в плеере — выйти и остановить.{br}",
                         EFIR_APP ? "{ico:live-tv} Бесплатные открытые трансляции; если канал не идёт, плеер сам пробует запасную линию.{br}{br}" :
                             "{ico:playlist-play} Плейлистов может быть несколько: «Плейлисты» → «Добавить», ссылка вводится с пульта.{br}{br}",
                         "Программа передач: epg.one, обновляется каждые 3 часа."
@@ -1428,6 +1430,7 @@
         if (!PL || i < 0 || !PL.channels[i]) return;
         ch = PL.channels[i];
         Store.set(per("last"), ch.u);
+        playingCh = TVXPropertyTools.getNum(infoData, "iptv:live", 0) === 1 ? i : -1;
         if (TVXPropertyTools.getNum(infoData, "iptv:live", 0) === 1) {
             Epg.ensure(function () { act("player:info:text:" + nowNextText(ch)); });
         }
@@ -1435,7 +1438,8 @@
 
     /* ------------------------ Обработчик MSX ------------------------------ */
     var lastList = null; // последний открытый список каналов (id запроса)
-    var keepUntil = 0; // открыт список по ▲ — следующий уход плеера в фон не останавливает видео
+    var keepUntil = 0; // ▲ — следующий уход плеера в фон не останавливает видео
+    var playingCh = -1; // канал, который играет (в том числе фоном после ▲)
     function Handler() {
         this.init = function () { };
         this.ready = function () { };
@@ -1450,15 +1454,15 @@
             m = /^hide\.(\d+)$/.exec(data && typeof data.message === "string" ? data.message : "");
             if (m) return command({ a: "hidech", i: parseInt(m[1], 10), p: 1 });
             if (data && data.message === "keep") {
-                // ▲ (видеоплагин): открываем список каналов из плеера (видео уходит в фон). MSX помнит, что страница
-                // открыта из плеера, и «Назад» с неё возвращает к каналу на весь экран — просто скрывает список.
+                // ▲ (видеоплагин): плеер уходит в фон, канал играет дальше. Под ним — то место меню, откуда канал
+                // запустили: категория слева, её список справа. ◄ — в меню, выбрать другую категорию, ► — в список.
+                // Вернуться к каналу на весь экран — OK на нём (см. playFromList).
                 keepUntil = new Date().getTime() + 5000;
-                if (lastList) act("content:request:interaction:" + lastList + "@" + SELF);
-                else act("back");
+                act("back");
                 return;
             }
             if (data && data.message === "bgexit") {
-                if (new Date().getTime() < keepUntil) keepUntil = 0; else act("player:eject");
+                if (new Date().getTime() < keepUntil) keepUntil = 0; else { playingCh = -1; act("player:eject"); }
                 return;
             }
             if (!d) return;
