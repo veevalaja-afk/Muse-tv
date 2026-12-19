@@ -705,7 +705,7 @@
         var fromOver = overOpen;
         overOpen = false;
         // Этот канал уже играет фоном — просто вернуть его на весь экран.
-        if (i === playingCh) return act(fromOver ? "back" : "player:show");
+        if (i === playingCh && !fromOver) return act("player:show");
         for (k = 0; k < shownList.length; k++) {
             src = shownList[k];
             if (!/^c\d+$/.test(src.id || "")) continue;
@@ -715,6 +715,7 @@
         }
         if (!start) return;
         if (!/^(video|audio):/.test(start.action)) return act(start.action, start.data); // VLC и т.п.
+        playingItems = items;
         if (fromOver) { act("back"); setTimeout(function () { act("playlist:data", { items: items }); }, 400); return; }
         act("playlist:data", { items: items });
     }
@@ -1457,6 +1458,7 @@
     var lastList = null; // последний открытый список каналов (id запроса)
     var keepUntil = 0; // ▲ — следующий уход плеера в фон не останавливает видео
     var playingCh = -1; // канал, который играет (в том числе фоном после ▲)
+    var playingItems = null; // список, переданный в плеер последним (для перезапуска после меню ▲)
     var overOpen = false; // открыто меню поверх плеера (▲); «fg» от видеоплагина — снова только видео
     var favOpen = -1; // открытая папка избранного (категория); сбрасывается, когда открывают другой список
     function Handler() {
@@ -1489,6 +1491,11 @@
                 return;
             }
             if (data && data.message === "fg") { overOpen = false; return; }
+            if (data && data.message === "tact" && overOpen) {
+                overOpen = false;
+                if (playingItems) setTimeout(function () { act("playlist:data", { items: playingItems }); }, 300);
+                return;
+            }
             if (!d) return;
             if (d.k != null) kbKey(d.k, d.f);
             else if (d.a) command(d);
