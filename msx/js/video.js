@@ -420,7 +420,7 @@ var RemoteKeys = (function () {
         switch (c) {
             case 37: act(arc ? "player:seek:-60" : "player:prev"); return;
             case 39: act(arc ? "player:seek:+60" : "player:next"); return;
-            case 38: release(); act("interaction:commit:message:keep"); return; // список каналов, канал играет фоном
+            case 38: release(); act("interaction:commit:message:keep"); return; // остановить канал и вернуться в меню категории
             case 40: // программа передач канала — поверх панели плеера: закроют программу, панель скроется — придёт «fg»
                 release(); act("player:show");
                 setTimeout(function () { act("player:button:content:execute"); }, 300);

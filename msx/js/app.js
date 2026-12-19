@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.11.5";
+    var VERSION = "0.12.0";
     var BASE = window.location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");
     var SELF = window.location.href.replace(/[?#].*$/, ""); // plugin.html (или тестовая копия)
     /* Оформление как в Android-версии: тёмно-синий фон, карточки #262E42, акцент красный. */
@@ -631,7 +631,7 @@
             "iptv:live": "1",
             "control:type": "extended",
             // «Назад» из плеера — остановить видео. На месте «скорости» (рядом с ⏏) — «Скрыть канал»; список каналов — стрелкой ▲. ⏏ в MSX не настраивается.
-            "trigger:background": "interaction:commit:message:bgexit", "trigger:active": "interaction:commit:message:tact", "trigger:inactive": "interaction:commit:message:tin",
+            "trigger:background": "interaction:commit:message:bgexit", "trigger:active": "interaction:commit:message:tact",
             // Видеоплагину: что сейчас на экране — только видео (fg) или панель плеера MSX (pl). Нужно для кнопок пульта.
             "trigger:foreground": "player:commit:message:fg", "trigger:player": "player:commit:message:pl",
             "button:speed:display": "true", "button:speed:icon": "visibility-off", "button:speed:action": "interaction:commit:message:hide." + i,
@@ -715,16 +715,6 @@
         }
         if (!start) return;
         if (!/^(video|audio):/.test(start.action)) return act(start.action, start.data); // VLC и т.п.
-        if (fromOver) {
-            // Из меню ▲ нельзя запускать поверх старого плеера: MSX тогда не присылает
-            // «background» при выходе, и канал играет фоном. Вернуться в плеер —
-            // обработчик возврата (fg/tact) закроет плеер и запустит этот канал заново,
-            // как из обычного меню.
-            afterOver = true;
-            act("playlist:data", { items: items });
-            return;
-        }
-        afterOver = false;
         act("playlist:data", { items: items });
     }
     /** Пункт для плеера из карточки списка: кнопки плеера и ссылка — по свежей программе. */
@@ -950,7 +940,7 @@
             "iptv:ch": String(i),
             "control:type": "extended",
             // «Назад» из плеера — остановить видео. На месте «скорости» (рядом с ⏏) — «Скрыть канал»; список каналов — стрелкой ▲. ⏏ в MSX не настраивается.
-            "trigger:background": "interaction:commit:message:bgexit", "trigger:active": "interaction:commit:message:tact", "trigger:inactive": "interaction:commit:message:tin",
+            "trigger:background": "interaction:commit:message:bgexit", "trigger:active": "interaction:commit:message:tact",
             // Видеоплагину: что сейчас на экране — только видео (fg) или панель плеера MSX (pl). Нужно для кнопок пульта.
             "trigger:foreground": "player:commit:message:fg", "trigger:player": "player:commit:message:pl",
             "button:speed:display": "true", "button:speed:icon": "visibility-off", "button:speed:action": "interaction:commit:message:hide." + i,
@@ -1114,7 +1104,7 @@
                         "{ico:live-tv} OK на канале — смотреть. В списке каналов: долгое OK — добавить / убрать из избранного.{br}В плеере: ◄ ► — соседние каналы, ▲ — список, ▼ — программа, цифры — номер канала, OK — панель,{br}",
                         "{ico:event-note} кнопка «программа» в панели — передачи по дням: ● эфир, {ico:history} запись, {ico:schedule} будущая.{br}",
                         "{ico:star} Избранное — кнопка ★ в панели плеера или в программе канала; номера — Настройки → «Редактировать избранное». Категории скрываются в настройках.{br}",
-                        "{ico:visibility-off} Кнопка рядом с ⏏ в панели плеера — скрыть канал. ▲ — к меню, канал играет фоном: ◄ — категории, ► — каналы, OK на другом канале — переключить, на этом же — вернуться к нему. «Назад» в плеере — выйти и остановить.{br}",
+                        "{ico:visibility-off} Кнопка рядом с ⏏ в панели плеера — скрыть канал. ▲ в плеере — остановить канал и вернуться к его категории в меню: ◄ — категории, ► — каналы, OK — смотреть. «Назад» в плеере — выйти и остановить.{br}",
                         EFIR_APP ? "{ico:live-tv} Бесплатные открытые трансляции; если канал не идёт, плеер сам пробует запасную линию.{br}{br}" :
                             "{ico:playlist-play} Плейлистов может быть несколько: «Плейлисты» → «Добавить», ссылка вводится с пульта.{br}{br}",
                         "Программа передач: epg.one, обновляется каждые 3 часа."
@@ -1464,8 +1454,6 @@
 
     /* ------------------------ Обработчик MSX ------------------------------ */
     var lastList = null; // последний открытый список каналов (id запроса)
-    var afterOver = false; // канал запущен из меню ▲: MSX не пришлёт «background» при выходе
-    var overAt = 0; // когда открыли меню ▲
     var keepUntil = 0; // ▲ — следующий уход плеера в фон не останавливает видео
     var playingCh = -1; // канал, который играет (в том числе фоном после ▲)
     var overOpen = false; // открыто меню поверх плеера (▲); «fg» от видеоплагина — снова только видео
@@ -1484,20 +1472,12 @@
             m = /^hide\.(\d+)$/.exec(data && typeof data.message === "string" ? data.message : "");
             if (m) return command({ a: "hidech", i: parseInt(m[1], 10), p: 1 });
             if (data && data.message === "keep") {
-                // ▲ (видеоплагин): поверх плеера открываем меню отдельной страницей (канал играет фоном). Выделена
-                // категория, откуда канал запущен; ◄ — в меню, ► — к каналам, OK — переключить (на этом же — вернуться).
-                // Страница открыта из плеера, поэтому «Назад» с неё возвращает к каналу на весь экран,
-                // а не уходит по страницам MSX (так было в 0.11, когда делали просто «back»).
-                keepUntil = new Date().getTime() + 5000; overAt = new Date().getTime();
-                act("player:menu:" + req("over"));
-                return;
-            }
-            if (data && data.message === "tin") {
-                info("DBG tin after=" + afterOver + " dt=" + (new Date().getTime() - overAt));
-                if (afterOver && new Date().getTime() - overAt > 3000) {
-                    afterOver = false; playingCh = -1; overOpen = false;
-                    act("player:eject");
-                }
+                // ▲ (видеоплагин): остановить канал и вернуться в меню — там выделена категория,
+                // откуда канал запущен; ◄ ► и OK — как обычно. Меню поверх играющего плеера
+                // (0.11.0–0.11.5) MSX обрабатывает ненадёжно: после него «Назад» не останавливал
+                // канал, и он играл фоном до главного меню MSX.
+                keepUntil = 0; playingCh = -1; overOpen = false;
+                act("player:eject");
                 return;
             }
             if (data && data.message === "bgexit") {
