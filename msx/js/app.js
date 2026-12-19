@@ -1,5 +1,5 @@
 /******************************************************************************
- * Muse TV 0.1.2 — IPTV-плеер для Media Station X (interaction plugin).
+ * Muse TV 0.1.3 — IPTV-плеер для Media Station X (interaction plugin).
  * Написан с нуля, чистый ES5 для старых браузеров телевизоров.
  * Чистые функции (парсер M3U, ключи каналов, постраничность, поиск, EPG)
  * экспортируются для node-тестов; браузерная часть включается только в MSX.
@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.1.2";
+    var VERSION = "0.1.3";
     var PAGE_SIZE = 100;
 
     /* ============================ Чистые функции ============================ */
@@ -905,7 +905,10 @@
     /* ============================ Обработчик MSX ============================ */
     function needChannels(cb, makePage) {
         if (!curPlaylist()) {
-            cb(messagePage("Нет плейлиста", "Добавьте плейлист по ссылке или по коду в разделе «Плейлисты»."));
+            cb({ type: "list", headline: "Нет плейлиста · добавьте первый", items: [
+                { icon: "vpn-key", label: "Добавить плейлист по коду", action: "content:" + req("kbd.code") },
+                { icon: "add", label: "Добавить плейлист по ссылке", action: "content:" + req("kbd.add") }
+            ] });
             return;
         }
         if (S.loaded) { cb(makePage()); return; }
