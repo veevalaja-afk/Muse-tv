@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.11.2";
+    var VERSION = "0.11.3";
     var BASE = window.location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");
     var SELF = window.location.href.replace(/[?#].*$/, ""); // plugin.html (или тестовая копия)
     /* Оформление как в Android-версии: тёмно-синий фон, карточки #262E42, акцент красный. */
@@ -701,8 +701,11 @@
     }
     function playFromList(i) {
         var items = [], k, src, it, start = null;
-        // Этот канал уже играет фоном (ушли из плеера по ▲) — просто вернуть его на весь экран.
-        if (i === playingCh) return act("player:show");
+        // Меню поверх плеера (▲): сначала закрыть его — иначе страницы копились бы под плеером.
+        var fromOver = overOpen;
+        overOpen = false;
+        // Этот канал уже играет фоном — просто вернуть его на весь экран.
+        if (i === playingCh) return act(fromOver ? "back" : "player:show");
         for (k = 0; k < shownList.length; k++) {
             src = shownList[k];
             if (!/^c\d+$/.test(src.id || "")) continue;
@@ -712,6 +715,7 @@
         }
         if (!start) return;
         if (!/^(video|audio):/.test(start.action)) return act(start.action, start.data); // VLC и т.п.
+        if (fromOver) { act("back"); setTimeout(function () { act("playlist:data", { items: items }); }, 400); return; }
         act("playlist:data", { items: items });
     }
     /** Пункт для плеера из карточки списка: кнопки плеера и ссылка — по свежей программе. */
@@ -1453,6 +1457,7 @@
     var lastList = null; // последний открытый список каналов (id запроса)
     var keepUntil = 0; // ▲ — следующий уход плеера в фон не останавливает видео
     var playingCh = -1; // канал, который играет (в том числе фоном после ▲)
+    var overOpen = false; // открыто меню поверх плеера (▲); «fg» от видеоплагина — снова только видео
     var favOpen = -1; // открытая папка избранного (категория); сбрасывается, когда открывают другой список
     function Handler() {
         this.init = function () { };
@@ -1468,17 +1473,19 @@
             m = /^hide\.(\d+)$/.exec(data && typeof data.message === "string" ? data.message : "");
             if (m) return command({ a: "hidech", i: parseInt(m[1], 10), p: 1 });
             if (data && data.message === "keep") {
-                // ▲ (видеоплагин): плеер уходит в фон, канал играет дальше. Под ним — то место меню, откуда канал
-                // запустили: категория слева, её список справа. ◄ — в меню, выбрать другую категорию, ► — в список.
-                // Вернуться к каналу на весь экран — OK на нём (см. playFromList).
+                // ▲ (видеоплагин): поверх плеера открываем меню отдельной страницей (канал играет фоном). Выделена
+                // категория, откуда канал запущен; ◄ — в меню, ► — к каналам, OK — переключить (на этом же — вернуться).
+                // Страница открыта из плеера, поэтому «Назад» с неё возвращает к каналу на весь экран,
+                // а не уходит по страницам MSX (так было в 0.11, когда делали просто «back»).
                 keepUntil = new Date().getTime() + 5000;
-                act("back");
+                act("menu:" + req("over"));
                 return;
             }
             if (data && data.message === "bgexit") {
-                if (new Date().getTime() < keepUntil) keepUntil = 0; else { playingCh = -1; act("player:eject"); }
+                if (new Date().getTime() < keepUntil) keepUntil = 0; else { playingCh = -1; overOpen = false; act("player:eject"); }
                 return;
             }
+            if (data && data.message === "fg") { overOpen = false; return; }
             if (!d) return;
             if (d.k != null) kbKey(d.k, d.f);
             else if (d.a) command(d);
@@ -1517,6 +1524,13 @@
                         return withPlaylist(menu);
                     case "menu":
                         return withPlaylist(menu);
+                    case "over": // меню поверх плеера (▲): выделить пункт, из которого запущен канал
+                        overOpen = true;
+                        return withPlaylist(function () {
+                            var r = menu(), k, want = lastList ? req(lastList) : null;
+                            for (k = 0; r.menu && k < r.menu.length; k++) if (want && r.menu[k].data === want) r.menu[k].focus = true;
+                            return r;
+                        });
                     case "list":
                         return withPlaylist(function () { return listContent(parts.slice(1).join(".")); }, EPG_WAIT);
                     case "epg":

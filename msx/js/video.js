@@ -432,6 +432,8 @@ var RemoteKeys = (function () {
     return {
         /** На экране только видео (fg) — кнопки снова наши; панель или окно MSX — отдаём кнопки MSX. */
         scene: function (m) {
+            // Снова только видео — сказать интерактивному плагину, что меню поверх плеера (▲) закрыто.
+            if (m === "fg") act("interaction:commit:message:fg");
             if (!on) return;
             if (m === "fg") { forward = false; grab(); }
             else if (m === "pl") release();
