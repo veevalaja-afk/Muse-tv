@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.11.0";
+    var VERSION = "0.11.1";
     var BASE = window.location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");
     var SELF = window.location.href.replace(/[?#].*$/, ""); // plugin.html (или тестовая копия)
     /* Оформление как в Android-версии: тёмно-синий фон, карточки #262E42, акцент красный. */
@@ -847,7 +847,14 @@
         if (!PL) return errorContent(loadError || "Плейлист не загружен");
         if (key === "fav") {
             fl = favFolders();
-            if (favUseFolders(fl)) return favFoldersContent(fl);
+            if (favUseFolders(fl)) {
+                for (i = 0; i < fl.length; i++) if (fl[i].g === favOpen) {
+                    q = channelList("★ " + esc(PL.groups[favOpen]), fl[i].ids, "", fl[i].from);
+                    q.items.unshift({ type: "button", layout: "0,0,7,1", icon: "arrow-back", title: "Все папки избранного", action: "interaction:commit", data: { a: "favopen", g: -1 } });
+                    return q;
+                }
+                return favFoldersContent(fl);
+            }
             return channelList("Избранное", favIds(), "Избранное пусто: в программе канала — «В избранное»");
         }
         if (key.indexOf("favf.") === 0) { // папка избранного: номера — общие для всего избранного
@@ -1042,10 +1049,11 @@
                 icon: "star", label: esc(PL.groups[ff[k].g]),
                 extensionLabel: ff[k].ids.length + "  {col:msx-white-soft}№ " + ff[k].from + "–" + (ff[k].from + ff[k].ids.length - 1) + "{col}",
                 focus: li >= 0 && ff[k].ids.indexOf(li) >= 0,
-                action: "content:" + req("list.favf." + ff[k].g)
+                // Папка открывается тут же, в правой части меню (не отдельной страницей): ◄ — сразу в меню.
+                action: "interaction:commit", data: { a: "favopen", g: ff[k].g }
             });
         }
-        return { type: "list", headline: "Избранное", extension: CLOCK, cache: false, template: { type: "control", layout: "0,0,12,1" }, items: items };
+        return { type: "list", headline: "Избранное", extension: CLOCK, cache: false, template: { type: "control", layout: "0,0,7,1" }, items: items };
     }
     /** Номер занят — спросить, ставить ли. */
     function favConfirmContent(i, n, other) {
@@ -1339,6 +1347,10 @@
                 ok(on ? "Добавлено в избранное" : "Убрано из избранного");
                 act("reload:menu");
                 break;
+            case "favopen": // папка избранного в правой части меню (g = -1 — снова список папок)
+                favOpen = d.g;
+                act("reload:content");
+                break;
             case "favcat": // сменить папку канала в избранном
                 ch = PL.channels[d.i]; l = favGroupMap();
                 if (d.g === ch.g) delete l[ch.u]; else l[ch.u] = PL.groups[d.g];
@@ -1440,6 +1452,7 @@
     var lastList = null; // последний открытый список каналов (id запроса)
     var keepUntil = 0; // ▲ — следующий уход плеера в фон не останавливает видео
     var playingCh = -1; // канал, который играет (в том числе фоном после ▲)
+    var favOpen = -1; // открытая папка избранного (категория); сбрасывается, когда открывают другой список
     function Handler() {
         this.init = function () { };
         this.ready = function () { };
@@ -1471,7 +1484,7 @@
         };
         this.handleRequest = function (dataId, data, reply) {
             var parts = String(dataId).split("."), kind = parts[0];
-            if (kind === "list") lastList = dataId;
+            if (kind === "list") { lastList = dataId; if (dataId !== "list.fav") favOpen = -1; }
             // Свой фон у каждого экрана (у панелей MSX его не показывает).
             function callback(r) { if (r && !r.background) r.background = BG; reply(r); }
             /**
