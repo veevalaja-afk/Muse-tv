@@ -1492,7 +1492,11 @@
             }
             if (data && (data.message === "fg" || data.message === "tact") && overOpen) {
                 overOpen = false;
-                if (playingItems) setTimeout(function () { act("playlist:data", { items: playingItems }); }, 300);
+                if (playingItems) {
+                    keepUntil = new Date().getTime() + 3000;
+                    act("player:eject");
+                    setTimeout(function () { act("playlist:data", { items: playingItems }); }, 400);
+                }
                 return;
             }
             if (!d) return;
