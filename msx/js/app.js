@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.11.3";
+    var VERSION = "0.11.4";
     var BASE = window.location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");
     var SELF = window.location.href.replace(/[?#].*$/, ""); // plugin.html (или тестовая копия)
     /* Оформление как в Android-версии: тёмно-синий фон, карточки #262E42, акцент красный. */
@@ -631,7 +631,7 @@
             "iptv:live": "1",
             "control:type": "extended",
             // «Назад» из плеера — остановить видео. На месте «скорости» (рядом с ⏏) — «Скрыть канал»; список каналов — стрелкой ▲. ⏏ в MSX не настраивается.
-            "trigger:background": "interaction:commit:message:bgexit", "trigger:back": "interaction:commit:message:vback", "trigger:inactive": "interaction:commit:message:tin", "trigger:active": "interaction:commit:message:tact",
+            "trigger:background": "interaction:commit:message:bgexit", "trigger:active": "interaction:commit:message:tact",
             // Видеоплагину: что сейчас на экране — только видео (fg) или панель плеера MSX (pl). Нужно для кнопок пульта.
             "trigger:foreground": "player:commit:message:fg", "trigger:player": "player:commit:message:pl",
             "button:speed:display": "true", "button:speed:icon": "visibility-off", "button:speed:action": "interaction:commit:message:hide." + i,
@@ -715,7 +715,6 @@
         }
         if (!start) return;
         if (!/^(video|audio):/.test(start.action)) return act(start.action, start.data); // VLC и т.п.
-        playingItems = items;
         act("playlist:data", { items: items });
     }
     /** Пункт для плеера из карточки списка: кнопки плеера и ссылка — по свежей программе. */
@@ -941,7 +940,7 @@
             "iptv:ch": String(i),
             "control:type": "extended",
             // «Назад» из плеера — остановить видео. На месте «скорости» (рядом с ⏏) — «Скрыть канал»; список каналов — стрелкой ▲. ⏏ в MSX не настраивается.
-            "trigger:background": "interaction:commit:message:bgexit", "trigger:back": "interaction:commit:message:vback", "trigger:inactive": "interaction:commit:message:tin", "trigger:active": "interaction:commit:message:tact",
+            "trigger:background": "interaction:commit:message:bgexit", "trigger:active": "interaction:commit:message:tact",
             // Видеоплагину: что сейчас на экране — только видео (fg) или панель плеера MSX (pl). Нужно для кнопок пульта.
             "trigger:foreground": "player:commit:message:fg", "trigger:player": "player:commit:message:pl",
             "button:speed:display": "true", "button:speed:icon": "visibility-off", "button:speed:action": "interaction:commit:message:hide." + i,
@@ -1457,14 +1456,12 @@
     var lastList = null; // последний открытый список каналов (id запроса)
     var keepUntil = 0; // ▲ — следующий уход плеера в фон не останавливает видео
     var playingCh = -1; // канал, который играет (в том числе фоном после ▲)
-    var playingItems = null; // список, переданный в плеер последним (для перезапуска после меню ▲)
     var overOpen = false; // открыто меню поверх плеера (▲); «fg» от видеоплагина — снова только видео
     var favOpen = -1; // открытая папка избранного (категория); сбрасывается, когда открывают другой список
     function Handler() {
         this.init = function () { };
         this.ready = function () { };
         this.handleEvent = function (data) {
-            if (data && data.event) info("EV " + data.event);
             if (data && data.event === "video:load") onVideoLoad(data.info);
         };
         this.handleData = function (data) {
@@ -1483,12 +1480,13 @@
                 act("player:menu:" + req("over"));
                 return;
             }
-            if (data && data.message) info("DBG " + data.message + " keep=" + (keepUntil - new Date().getTime()) + " over=" + overOpen);
-            if (data && data.message === "vback") { keepUntil = 0; playingCh = -1; overOpen = false; act("player:eject"); return; }
             if (data && data.message === "bgexit") {
                 if (new Date().getTime() < keepUntil) keepUntil = 0; else { playingCh = -1; overOpen = false; act("player:eject"); }
                 return;
             }
+            // Возврат в плеер из меню ▲ («Назад»): MSX после такого меню не присылает
+            // «background» при выходе из плеера, и канал играл бы фоном до главного
+            // меню MSX. Поэтому «Назад» из меню ▲ останавливает канал.
             if (data && (data.message === "fg" || data.message === "tact") && overOpen) {
                 overOpen = false;
                 keepUntil = new Date().getTime() + 3000; playingCh = -1;
