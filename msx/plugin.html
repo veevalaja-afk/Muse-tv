@@ -3,18 +3,12 @@
 <head>
     <meta charset="UTF-8">
     <title>Muse TV</title>
-    <!-- tvx-plugin лежит локально (js/lib), чтобы приложение не зависело от сайта автора MSX.
-         Если локальная копия не загрузилась (404/битый файл), синхронно догружаем с CDN:
-         document.write здесь допустим и нужен, потому что он выполняется только во время
-         первоначального парсинга страницы и гарантирует, что TVX-глобалы появятся до app.js,
-         который использует их сразу и рассчитан на синхронную загрузку. -->
     <script type="text/javascript" src="js/lib/tvx-plugin.min.js?v=0.0.79"></script>
+    <script type="text/javascript">if (typeof TVXPluginTools === "undefined") { document.write('<script type="text/javascript" src="//msx.benzac.de/js/tvx-plugin.min.js"><\/script>'); }</script>
     <script type="text/javascript">
-        if (typeof TVXPluginTools === "undefined") {
-            document.write('<script type="text/javascript" src="//msx.benzac.de/js/tvx-plugin.min.js"><\/script>');
-        }
+        // Метка времени (с точностью до 5 минут): телевизор не держит старую версию плеера в кэше.
+        document.write('<script type="text/javascript" src="js/app.js?t=' + Math.floor(new Date().getTime() / 300000) + '"><\/script>');
     </script>
-    <script type="text/javascript" src="js/app.js?v=0.3.0"></script>
 </head>
 <body></body>
 </html>

@@ -1,156 +1,103 @@
-/******************************************************************************
- * Muse TV — видеоплагин для Media Station X (ES5).
- *
- * Порядок попыток:
- *   1) HLS.js (грузится лениво) — понимает HEVC и AC-3 внутри MPEG-TS;
- *   2) кодек не принят браузером, нет картинки или отброшен звук (AC-3) —
- *      встроенный HLS-плеер телевизора с аппаратными декодерами;
- *   3) встроенный не смог, а через HLS.js была картинка без звука —
- *      возвращаемся к видео без звука, а не к ошибке;
- *   4) &alt= — запасные линии канала, &nat= — линия для встроенного
- *      плеера MSX (RuTube/НТВ), когда свои линии кончились.
- *
- * Параметры: ?url=&alt=&nat=&clk=tl|tr|bl|br&keys=1&arc=1&ua=&ref=
- *            &tl=1&ts=&te=&live=1&lu=&ct=&cs=  (шкала эфира/архива)
- * Кнопки пульта при keys=1: ◄► соседние каналы (в записи — перемотка
- * ∓1 мин), ▲ список поверх видео, ▼ программа, цифры — номер канала.
- ******************************************************************************/
-(function () {
-    "use strict";
+/*
+ * Видеоплагин IPTV Player для MSX (ES5).
+ * 1) hls.js 1.7 — понимает HEVC и AC-3 внутри MPEG-TS (в плагине MSX стоит 1.5.8 без HEVC-TS).
+ * 2) Если браузер телевизора не принимает кодек через MSE (нет картинки или ошибка кодека) —
+ *    автоматически переключаемся на встроенный HLS-плеер телевизора (<video src>), который
+ *    использует аппаратные декодеры (на Hisense VIDAA он обычно умеет HEVC и AC-3).
+ * 3) &alt=<ссылка ссылка …> — запасные линии эфира (через пробел): основная не работает ни в HLS.js,
+ *    ни во встроенном плеере, или не запустилась за 25 с — переходим на следующую.
+ * 4) &nat=<ссылка> — линия, которую браузер не загрузит (RuTube, НТВ): когда свои линии кончились,
+ *    отдаём её встроенному плееру MSX.
+ * 5) &keys=1 — кнопки пульта обрабатывает плагин (см. RemoteKeys): ◄► — соседние каналы
+ *    (&arc=1 — запись: перемотка ∓1 мин), ▲ — список каналов, ▼ — программа передач, цифры — номер канала.
+ * Параметры: ?url=<поток>&e=auto|native&alt=…&nat=…&keys=1&arc=1
+ */
+function IptvVideo() {
+    var player = null, hls = null, url = "", engine = "", started = false, ended = false;
+    var hasVideo = false, mediaRecovered = false, netRetries = 0, picTimer = null, nativeTried = false;
+    var audioDropped = false, retriedHls = false;
+    var lines = [], lineIdx = 0, lineTimer = null, forceNative = false;
 
-    var HLS_SRC = "js/lib/hls-1.7.4.min.js";
-    var LINE_TIMEOUT = 25000;   // линия не запустилась — следующая
-    var PICTURE_TIMEOUT = 6000; // звук есть, картинки нет — кодек не принят
+    var codecInfo = "", statusTimer = null;
 
-    var video = null, hls = null;
-    var lines = [], lineIdx = 0, url = "", natUrl = "";
-    var engine = "";            // "hls" | "native"
-    var started = false, ended = false, disposed = false;
-    var hasVideoTrack = false, audioDropped = false, retriedHls = false;
-    var nativeTried = false, mediaRecovered = false, netRetries = 0;
-    var picTimer = null, lineTimer = null, statusTimer = null;
-    var codecInfo = "";
-    var ua = "", ref = "";
-    var hlsLoading = false, hlsWaiters = [];
-    var suppressErrorUntil = 0;
-
-    /* ---- Шкала эфира/архива: поток «живой», перемотка — перезапуск
-       с нужного момента (utc/lutc, flussonic, catchup-source). ---- */
+    /* ---- Перемотка архива/эфира: поток провайдера «живой» (utc=начало), поэтому перематываем,
+       перезапуская его с нужного момента. Шкала: от TL.ts до TL.te (секунды, unix). ---- */
     var TL = null, seekTimer = null, seekTarget = null;
-    function nowSec() { return Math.floor(Date.now() / 1000); }
-    function pad2(n) { return n < 10 ? "0" + n : "" + n; }
-    function fillTemplate(tpl, start, dur, now) {
-        var d = new Date(start * 1000);
-        var map = {
-            "${start}": start, "${end}": start + dur, "${timestamp}": now,
-            "${offset}": now - start, "${duration}": dur,
-            "{utc}": start, "{start}": start, "{utcend}": start + dur,
-            "{end}": start + dur, "{lutc}": now, "{now}": now,
-            "{timestamp}": now, "{duration}": dur, "{offset}": now - start,
-            "{Y}": d.getUTCFullYear(), "{m}": pad2(d.getUTCMonth() + 1),
-            "{d}": pad2(d.getUTCDate()), "{H}": pad2(d.getUTCHours()),
-            "{M}": pad2(d.getUTCMinutes()), "{S}": pad2(d.getUTCSeconds())
+    function nowSec() { return Math.floor(new Date().getTime() / 1000); }
+    function two(n) { return (n < 10 ? "0" : "") + n; }
+    function fill(t, start, now, d) {
+        var c = new Date(start * 1000), map = {
+            "${start}": start, "${end}": start + d, "${timestamp}": now, "${offset}": now - start, "${duration}": d,
+            "{utc}": start, "{start}": start, "{utcend}": start + d, "{end}": start + d, "{lutc}": now, "{now}": now,
+            "{timestamp}": now, "{duration}": d, "{offset}": now - start, "{Y}": c.getUTCFullYear(),
+            "{m}": two(c.getUTCMonth() + 1), "{d}": two(c.getUTCDate()), "{H}": two(c.getUTCHours()),
+            "{M}": two(c.getUTCMinutes()), "{S}": two(c.getUTCSeconds())
         }, k;
-        for (k in map) {
-            if (Object.prototype.hasOwnProperty.call(map, k)) {
-                tpl = tpl.split(k).join(String(map[k]));
-            }
-        }
-        return tpl;
+        for (k in map) if (map.hasOwnProperty(k)) t = t.split(k).join(String(map[k]));
+        return t;
     }
-    function archiveUrl(start) {
-        var u = TL.lu, now = nowSec(), dur = Math.max(60, TL.te - start), f;
+    /** Та же логика, что archiveUrl() в app.js. */
+    function arcUrl(start) {
+        var u = TL.lu, now = nowSec(), d = Math.max(60, TL.te - start), f, q, path, base, file, name, nf;
         if (TL.cs) {
-            f = fillTemplate(TL.cs, start, dur, now);
-            return (TL.ct === "append" || (f.indexOf("http") !== 0 && f.charAt(0) !== "/"))
-                ? u + f : f;
+            f = fill(TL.cs, start, now, d);
+            return TL.ct === "append" || (f.indexOf("http") !== 0 && f.charAt(0) !== "/") ? u + f : f;
         }
         if (/^(flussonic|flussonic-hls|fs|flussonic-ts)$/.test(TL.ct || "")) {
-            var q = u.indexOf("?") >= 0 ? u.substring(u.indexOf("?")) : "";
-            var path = u.replace(/\?.*$/, "");
-            var base = path.replace(/\/[^\/]*$/, ""), file = path.replace(/^.*\//, ""), nf, nm;
-            if (/\.m3u8$/.test(file)) {
-                nm = file.replace(/\.m3u8$/, "");
-                nf = (/^(index|mono|video)$/.test(nm) ? nm : "index") +
-                     "-" + start + "-" + dur + ".m3u8";
-            } else if (/\.ts$/.test(file)) {
-                nf = "timeshift_abs-" + start + ".ts";
-            } else {
-                nf = file + "/index-" + start + "-" + dur + ".m3u8";
-            }
+            q = u.indexOf("?") >= 0 ? u.substring(u.indexOf("?")) : ""; path = u.replace(/\?.*$/, "");
+            base = path.replace(/\/[^\/]*$/, ""); file = path.replace(/^.*\//, "");
+            if (/\.m3u8$/.test(file)) { name = file.replace(/\.m3u8$/, ""); nf = (/^(index|mono|video)$/.test(name) ? name : "index") + "-" + start + "-" + d + ".m3u8"; }
+            else if (/\.ts$/.test(file)) nf = "timeshift_abs-" + start + ".ts";
+            else nf = file + "/index-" + start + "-" + d + ".m3u8";
             return base + "/" + nf + q;
         }
         return u + (u.indexOf("?") >= 0 ? "&" : "?") + "utc=" + start + "&lutc=" + now;
     }
     function setupTimeline() {
-        var P = TVXServices.urlParams;
-        var ts = parseInt(P.get("ts"), 10), te = parseInt(P.get("te"), 10), n = nowSec();
+        var P = TVXServices.urlParams, ts = parseInt(P.get("ts"), 10), te = parseInt(P.get("te"), 10), n = nowSec();
         if (P.get("tl") !== "1" || !(ts > 0) || !(te > 0) || !P.get("lu")) return;
-        TL = { ts: ts, te: te, lu: P.get("lu"), ct: P.get("ct") || "",
-               cs: P.get("cs") || "", isLiveScale: P.get("live") === "1",
-               live: P.get("live") === "1", base: ts };
-        // Список мог быть открыт давно — шкала эфира не длиннее 4 часов.
-        if (TL.isLiveScale && n - TL.ts > 4 * 3600) { TL.ts = n - 3600; TL.te = n; }
+        TL = { ts: ts, te: te, lu: P.get("lu"), ct: P.get("ct") || "", cs: P.get("cs") || "", line: P.get("live") === "1", base: ts };
+        TL.live = TL.line; // line — шкала эфира (до «сейчас»), live — сейчас играет прямой эфир
+        // Список каналов мог быть открыт давно — шкала эфира не длиннее 4 часов.
+        if (TL.line && n - TL.ts > 4 * 3600) { TL.ts = n - 3600; TL.te = n; }
     }
+    /** Позиция на шкале (секунды от TL.ts). */
     function tlPos() {
         if (seekTarget != null) return seekTarget;
         if (TL.live) return Math.max(0, nowSec() - TL.ts);
-        return Math.max(0, TL.base - TL.ts + (video ? video.currentTime || 0 : 0));
+        return Math.max(0, TL.base - TL.ts + (player ? player.currentTime || 0 : 0));
     }
     function tlDur() {
-        var end = TL.isLiveScale ? Math.max(TL.te, nowSec()) : TL.te;
+        var end = TL.line ? Math.max(TL.te, nowSec()) : TL.te;
         return Math.max(end - TL.ts, tlPos(), 1);
     }
-    function tlSeek(pos) {
-        var n = nowSec();
-        var max = (TL.isLiveScale ? n : Math.min(n, TL.te)) - TL.ts;
-        pos = Math.max(0, Math.min(pos, max));
-        seekTarget = pos;
-        // Нажатия подряд складываются: поток перезапускаем один раз.
+    function tlSeek(p) {
+        var n = nowSec(), max = (TL.line ? n : Math.min(n, TL.te)) - TL.ts;
+        p = Math.max(0, Math.min(p, max));
+        seekTarget = p;
+        // Кнопки перемотки жмут подряд — поток перезапускаем один раз, когда нажатия закончились.
         if (seekTimer) clearTimeout(seekTimer);
         seekTimer = setTimeout(function () {
-            var t = TL.ts + seekTarget;
-            var live = TL.isLiveScale && t >= nowSec() - 20;
-            seekTimer = null;
-            seekTarget = null;
-            if (live && TL.live) return;
-            if (!live && !TL.live &&
-                    Math.abs(t - (TL.base + (video ? video.currentTime || 0 : 0))) < 5) return;
+            var t = TL.ts + seekTarget, live = TL.line && t >= nowSec() - 20;
+            seekTimer = null; seekTarget = null;
+            if (live && TL.live) return; // уже эфир
+            if (!live && !TL.live && Math.abs(t - (TL.base + (player.currentTime || 0))) < 5) return; // то же место
             TL.live = live;
             TL.base = live ? 0 : t;
-            restart(live ? TL.lu : archiveUrl(t));
+            restart(live ? TL.lu : arcUrl(t));
         }, 900);
     }
+    /** Перезапуск того же плеера с новой ссылкой (перемотка). */
     function restart(newUrl) {
-        if (!video || disposed) return;
+        if (!player) return;
         clearPic();
-        url = newUrl;
-        netRetries = 0;
-        mediaRecovered = false;
-        ended = false;
-        tvx("startLoading");
-        if (engine === "native") {
-            video.src = url;
-            safePlay();
-        } else {
-            destroyHls();
-            resetElement();
-            startHls();
-        }
+        url = newUrl; netRetries = 0; mediaRecovered = false; ended = false;
+        TVXVideoPlugin.startLoading();
+        if (engine === "native") { player.src = url; player.load(); }
+        else { destroyHls(); try { player.removeAttribute("src"); player.load(); } catch (e) {} startHls(); }
     }
-
-    /* ---- Служебное ---- */
-    function tvx(method) {
-        try {
-            if (typeof TVXVideoPlugin !== "undefined" &&
-                    typeof TVXVideoPlugin[method] === "function") {
-                TVXVideoPlugin[method].apply(TVXVideoPlugin,
-                    Array.prototype.slice.call(arguments, 1));
-            }
-        } catch (e) {}
-    }
-    function log(t) { tvx("debug", "Muse TV video: " + t); }
-    /** Строка внизу экрана — только когда что-то пошло не так. */
+    function log(t) { TVXVideoPlugin.debug("IPTV video: " + t); }
+    /** Строка внизу экрана — только когда что-то пошло не так (видно и на фото с телевизора). */
     function status(t) {
         var el = document.getElementById("status");
         if (!el) return;
@@ -162,172 +109,107 @@
     }
     function mseInfo() {
         var MS = window.MediaSource || window.WebKitMediaSource;
-        function s(t) {
-            try { return MS && MS.isTypeSupported(t) ? "+" : "-"; }
-            catch (e) { return "?"; }
-        }
-        return "MSE hvc1" + s('video/mp4; codecs="hvc1.1.6.L120.90"') +
-            " hev1" + s('video/mp4; codecs="hev1.1.6.L120.90"') +
-            " avc" + s('video/mp4; codecs="avc1.64001f"') +
-            " ac3" + s('audio/mp4; codecs="ac-3"') +
-            " ec3" + s('audio/mp4; codecs="ec-3"');
+        function s(t) { try { return MS && MS.isTypeSupported(t) ? "+" : "-"; } catch (e) { return "?"; } }
+        return "MSE hvc1" + s('video/mp4; codecs="hvc1.1.6.L120.90"') + " hev1" + s('video/mp4; codecs="hev1.1.6.L120.90"') +
+            " avc" + s('video/mp4; codecs="avc1.64001f"') + " ac3" + s('audio/mp4; codecs="ac-3"') + " ec3" + s('audio/mp4; codecs="ec-3"');
     }
-    function safePlay() {
-        if (!video || disposed) return;
-        try {
-            var p = video.play();
-            if (p && typeof p.catch === "function") p.catch(function () {});
-        } catch (e) {}
-    }
+    function note(t) { if (typeof TVXVideoPlugin.warn === "function") TVXVideoPlugin.warn(t); else log(t); }
     function clearPic() { if (picTimer) { clearTimeout(picTimer); picTimer = null; } }
-    function clearLineTimer() {
-        if (lineTimer) { clearTimeout(lineTimer); lineTimer = null; }
-    }
-    function destroyHls() {
-        if (hls) { try { hls.destroy(); } catch (e) {} hls = null; }
-    }
-    function resetElement() {
-        suppressErrorUntil = Date.now() + 600;
-        if (!video) return;
-        try { video.removeAttribute("src"); } catch (e) {}
-        try { video.load(); } catch (e) {}
-    }
-    function loadHlsLibrary(cb) {
-        if (typeof Hls !== "undefined") { cb(true); return; }
-        hlsWaiters.push(cb);
-        if (hlsLoading) return;
-        hlsLoading = true;
-        var done = false;
-        function finish(ok) {
-            if (done) return;
-            done = true;
-            hlsLoading = false;
-            var waiters = hlsWaiters;
-            hlsWaiters = [];
-            for (var i = 0; i < waiters.length; i++) waiters[i](ok);
-        }
-        var script = document.createElement("script");
-        script.type = "text/javascript";
-        script.src = HLS_SRC;
-        script.onload = function () { finish(typeof Hls !== "undefined"); };
-        script.onerror = function () { finish(false); };
-        script.onreadystatechange = function () {
-            if (script.readyState === "loaded" || script.readyState === "complete") {
-                finish(typeof Hls !== "undefined");
-            }
-        };
-        (document.head || document.documentElement).appendChild(script);
-    }
 
-    /* ---- События элемента video ---- */
-    function audioOnly() {
-        var levels = hls && hls.levels, i;
-        if (hasVideoTrack || !levels || !levels.length) return false;
-        for (i = 0; i < levels.length; i++) {
-            if (levels[i].videoCodec || !levels[i].audioCodec) return false;
-        }
-        return true;
-    }
-    function onWaiting() { tvx("startLoading"); }
+    function onWaiting() { TVXVideoPlugin.startLoading(); }
     function onPlaying() {
-        tvx("stopLoading");
-        tvx("setState", typeof TVXVideoState !== "undefined" ? TVXVideoState.PLAYING : 2);
-        netRetries = 0;
-        mediaRecovered = false;
+        TVXVideoPlugin.stopLoading();
+        TVXVideoPlugin.setState(TVXVideoState.PLAYING);
+        // Звук есть, а картинки нет -> видеокодек не принят. Пробуем встроенный плеер.
         clearPic();
-        // Звук идёт, картинки нет — видеокодек не принят браузером.
-        picTimer = setTimeout(function () {
+        if (engine === "hls") picTimer = setTimeout(function () {
             picTimer = null;
-            if (disposed || !video || video.videoWidth || audioOnly()) return;
-            if (engine === "hls") fallback("нет картинки (видеокодек)");
-            else status("Встроенный плеер: звук без картинки. " + codecInfo + " " + mseInfo());
-        }, PICTURE_TIMEOUT);
+            if (player && engine === "hls" && !player.videoWidth && !audioOnly()) fallback("нет картинки (видеокодек)");
+        }, 6000);
+        else if (engine === "native") picTimer = setTimeout(function () {
+            picTimer = null;
+            if (player && !player.videoWidth && !audioOnly()) status("Встроенный плеер: звук без картинки. " + codecInfo + " " + mseInfo());
+        }, 6000);
     }
-    function onPaused() {
-        tvx("stopLoading");
-        tvx("setState", typeof TVXVideoState !== "undefined" ? TVXVideoState.PAUSED : 3);
-    }
+    function onPaused() { TVXVideoPlugin.stopLoading(); TVXVideoPlugin.setState(TVXVideoState.PAUSED); }
+    function onContinue() { TVXVideoPlugin.stopLoading(); }
     function onReady() {
-        if (!video || disposed) return;
+        if (!player) return;
         clearLineTimer();
         if (!started) {
             started = true;
             log("ready (" + engine + ")");
-            tvx("applyVolume");
-            tvx("stopLoading");
-            tvx("startPlayback", true);
+            TVXVideoPlugin.applyVolume();
+            TVXVideoPlugin.stopLoading();
+            TVXVideoPlugin.startPlayback(true);
         } else {
-            tvx("stopLoading");
-            safePlay();
+            TVXVideoPlugin.stopLoading();
+            try { player.play(); } catch (e) {}
         }
     }
     function onError() {
-        if (!video || !video.error || disposed) return;
-        if (Date.now() < suppressErrorUntil) {
-            setTimeout(function () {
-                if (!disposed && video && video.error && video.readyState === 0) onError();
-            }, 700);
-            return;
-        }
-        var code = video.error.code;
+        if (!player || !player.error) return;
+        var code = player.error.code;
         if (engine === "hls") { fallback("ошибка " + code); return; }
-        // Встроенный не смог, а через HLS.js была картинка без звука —
-        // лучше видео без звука, чем ошибка.
+        // Встроенный плеер не смог, а через HLS.js была картинка (не было только звука) —
+        // лучше показать видео без звука, чем ошибку.
         if (audioDropped && !retriedHls) {
             retriedHls = true;
-            resetElement();
+            try { player.removeAttribute("src"); player.load(); } catch (e) {}
             status("Звук этого канала (AC3/Dolby) телевизор не воспроизводит — показываю без звука." +
-                (/Android/i.test(navigator.userAgent || "")
-                    ? " Со звуком: программа канала → «Смотреть во внешнем плеере»." : ""));
+                (/Android/i.test(navigator.userAgent) ? " Со звуком: программа канала → «Смотреть во внешнем плеере»." : ""));
             startHls();
             return;
         }
         if (nextLine("ошибка " + code)) return;
-        tvx("stopLoading");
-        tvx("error", (code === 3 || code === 4)
+        TVXVideoPlugin.stopLoading();
+        TVXVideoPlugin.error(code === 3 || code === 4
             ? "Телевизор не может воспроизвести формат этого канала (код " + code + ")"
             : "Ошибка видео (код " + code + ")");
     }
-    function onEnded() {
-        if (!ended) { ended = true; tvx("stopPlayback"); }
-    }
+    function onEnded() { if (!ended) { ended = true; TVXVideoPlugin.stopPlayback(); } }
 
-    /* ---- Линии и движки ---- */
+    /** Радио: в плейлисте варианта явно указан только аудиокодек. */
+    function audioOnly() {
+        var l = hls && hls.levels, i;
+        if (hasVideo || !l || !l.length) return false;
+        for (i = 0; i < l.length; i++) if (l[i].videoCodec || !l[i].audioCodec) return false;
+        return true;
+    }
+    function destroyHls() {
+        if (hls) { try { hls.destroy(); } catch (e) {} hls = null; }
+    }
+    function clearLineTimer() { if (lineTimer) { clearTimeout(lineTimer); lineTimer = null; } }
+    /** Запуск текущей линии; не пошло видео за 25 с — следующая линия. */
     function startLine() {
         url = lines[lineIdx];
-        hasVideoTrack = false;
-        mediaRecovered = false;
-        netRetries = 0;
-        nativeTried = false;
-        audioDropped = false;
-        retriedHls = false;
-        codecInfo = "";
+        hasVideo = false; mediaRecovered = false; netRetries = 0; nativeTried = false;
+        audioDropped = false; retriedHls = false; codecInfo = "";
         clearLineTimer();
-        if (lines.length > 1 || natUrl) {
-            lineTimer = setTimeout(function () {
-                lineTimer = null;
-                if (!disposed && video && !(video.currentTime > 0)) {
-                    nextLine("нет ответа 25 с");
-                }
-            }, LINE_TIMEOUT);
-        }
-        tvx("startLoading");
-        startHls();
+        if (lines.length > 1 || TVXServices.urlParams.get("nat")) lineTimer = setTimeout(function () {
+            lineTimer = null;
+            if (player && !(player.currentTime > 0)) nextLine("нет ответа 25 с");
+        }, 25000);
+        TVXVideoPlugin.startLoading();
+        if (!forceNative && window.Hls && Hls.isSupported()) startHls();
+        else startNative();
     }
+    /** Следующая запасная линия. false — линий больше нет. */
     function nextLine(reason) {
+        var nat = TVXServices.urlParams.get("nat");
         if (lineIdx + 1 >= lines.length) {
             clearLineTimer();
-            if (!natUrl) return false;
+            if (!nat) return false;
             log("линии кончились (" + reason + ") -> встроенный плеер MSX");
             destroyHls();
-            resetElement();
-            tvx("executeAction", "video:" + natUrl);
+            try { player.removeAttribute("src"); player.load(); } catch (e) {}
+            TVXVideoPlugin.executeAction("video:" + nat);
             return true;
         }
         log("линия " + (lineIdx + 1) + " не работает (" + reason + ")");
         clearPic();
         destroyHls();
-        resetElement();
+        try { player.removeAttribute("src"); player.load(); } catch (e) {}
         lineIdx++;
         status("Резервная линия " + (lineIdx + 1) + " из " + lines.length);
         startLine();
@@ -336,342 +218,258 @@
     function startNative() {
         engine = "native";
         nativeTried = true;
-        log("native " + (video.canPlayType
-            ? video.canPlayType("application/vnd.apple.mpegurl") : "?"));
-        video.src = url;
-        try { video.load(); } catch (e) {}
-        safePlay();
+        log("native " + (player.canPlayType ? player.canPlayType("application/vnd.apple.mpegurl") : "?"));
+        player.src = url;
+        player.load();
     }
-    var fallbackPending = false;
+    var pending = false;
+    /** Переход откладываем: его вызывают изнутри обработчиков событий hls.js. */
     function fallback(reason) {
-        if (fallbackPending || disposed) return;
-        fallbackPending = true;
-        setTimeout(function () {
-            fallbackPending = false;
-            if (!disposed) doFallback(reason);
-        }, 0);
+        if (pending) return;
+        pending = true;
+        setTimeout(function () { pending = false; if (player) doFallback(reason); }, 0);
     }
     function doFallback(reason) {
         clearPic();
         if (nativeTried) {
             if (nextLine(reason)) return;
-            tvx("stopLoading");
+            TVXVideoPlugin.stopLoading();
             status("Не воспроизводится: " + reason + ". " + codecInfo + " " + mseInfo());
-            tvx("error", "Канал не воспроизводится: " + reason);
+            TVXVideoPlugin.error("Канал не воспроизводится: " + reason);
             return;
         }
         status("HLS.js: " + reason + " -> встроенный плеер. " + codecInfo + " " + mseInfo());
-        tvx("warn", "Встроенный плеер телевизора: " + reason);
+        note("Встроенный плеер телевизора: " + reason);
         destroyHls();
-        resetElement();
-        tvx("startLoading");
+        try { player.removeAttribute("src"); player.load(); } catch (e) {}
+        TVXVideoPlugin.startLoading();
         startNative();
     }
     function startHls() {
-        loadHlsLibrary(function (ok) {
-            if (disposed) return;
-            if (!ok || typeof Hls === "undefined" || !Hls.isSupported()) {
-                // Нет MSE/hls.js — встроенный плеер телевизора.
-                if (!nativeTried) { startNative(); return; }
-                if (nextLine("hls.js недоступен")) return;
-                tvx("stopLoading");
-                tvx("error", "Канал не воспроизводится: плеер HLS.js недоступен");
+        engine = "hls";
+        // Архив с перемоткой: поток провайдера «живой», но начинается ровно с utc — играем с начала, а не с «края».
+        hls = new Hls({ enableWorker: true, lowLatencyMode: false, backBufferLength: 30, startPosition: TL && !TL.live ? 0 : -1 });
+        hls.subtitleDisplay = false;
+        hls.on(Hls.Events.FRAG_PARSING_INIT_SEGMENT, function (ev, data) {
+            var t = data && data.tracks;
+            if (!t) return;
+            if (t.video || t.audiovideo) hasVideo = true;
+            codecInfo = "Поток: " + (t.video ? t.video.codec : t.audiovideo ? t.audiovideo.codec : "без видео") +
+                " / " + (t.audio ? t.audio.codec : "-") + ".";
+            log(codecInfo);
+            // Видео без звука: hls.js отбросил дорожку, которую не принимает браузер (обычно AC-3).
+            // Отдельные аудиодорожки (EXT-X-MEDIA) приходят своим потоком — их не трогаем.
+            if (!retriedHls && t.video && !t.audio && !t.audiovideo && !(hls.audioTracks && hls.audioTracks.length)) {
+                audioDropped = true;
+                fallback("звук не поддерживается браузером (AC3?)");
+            }
+        });
+        hls.on(Hls.Events.BUFFER_CODECS, function (ev, data) {
+            if (data && (data.video || data.audiovideo)) hasVideo = true;
+        });
+        hls.on(Hls.Events.ERROR, function (ev, data) {
+            if (!hls || !data) return;
+            var d = data.details, E = Hls.ErrorDetails;
+            if (d === E.BUFFER_ADD_CODEC_ERROR || d === E.BUFFER_INCOMPATIBLE_CODECS_ERROR || d === E.MANIFEST_INCOMPATIBLE_CODECS_ERROR) {
+                fallback("кодек не поддерживается браузером");
                 return;
             }
-            engine = "hls";
-            destroyHls();
-            var config = {
-                enableWorker: true,
-                lowLatencyMode: false,
-                backBufferLength: 30,
-                startPosition: TL && !TL.live ? 0 : -1
-            };
-            if (ua || ref) {
-                config.xhrSetup = function (xhr) {
-                    if (ua) { try { xhr.setRequestHeader("User-Agent", ua); } catch (e) {} }
-                    if (ref) { try { xhr.setRequestHeader("Referer", ref); } catch (e) {} }
-                };
+            if (!data.fatal) return;
+            // Плейлист потока не загрузился (404, нет CORS, таймаут) — startLoad() его не перезапрашивает:
+            // сразу дальше (встроенный плеер → запасная линия), а не ждём впустую.
+            if (d === E.MANIFEST_LOAD_ERROR || d === E.MANIFEST_LOAD_TIMEOUT || d === E.MANIFEST_PARSING_ERROR) {
+                fallback(d);
+                return;
             }
-            var instance = new Hls(config);
-            hls = instance;
-            instance.subtitleDisplay = false;
-            instance.on(Hls.Events.FRAG_PARSING_INIT_SEGMENT, function (ev, data) {
-                if (hls !== instance) return;
-                var t = data && data.tracks;
-                if (!t) return;
-                if (t.video || t.audiovideo) hasVideoTrack = true;
-                codecInfo = "Поток: " +
-                    (t.video ? t.video.codec
-                        : t.audiovideo ? t.audiovideo.codec : "без видео") +
-                    " / " + (t.audio ? t.audio.codec : "-") + ".";
-                log(codecInfo);
-                // hls.js отбросил звук, который браузер не принимает (AC-3):
-                // пробуем встроенный плеер с аппаратным декодером.
-                if (!retriedHls && t.video && !t.audio && !t.audiovideo &&
-                        !(instance.audioTracks && instance.audioTracks.length)) {
-                    audioDropped = true;
-                    fallback("звук не поддерживается браузером (AC3?)");
-                }
-            });
-            instance.on(Hls.Events.BUFFER_CODECS, function (ev, data) {
-                if (hls === instance && data && (data.video || data.audiovideo)) {
-                    hasVideoTrack = true;
-                }
-            });
-            instance.on(Hls.Events.ERROR, function (ev, data) {
-                if (disposed || hls !== instance || !data) return;
-                var d = data.details, E = Hls.ErrorDetails;
-                if (d === E.BUFFER_ADD_CODEC_ERROR ||
-                        d === E.BUFFER_INCOMPATIBLE_CODECS_ERROR ||
-                        d === E.MANIFEST_INCOMPATIBLE_CODECS_ERROR) {
-                    fallback("кодек не поддерживается браузером");
-                    return;
-                }
-                if (!data.fatal) return;
-                if (d === E.MANIFEST_LOAD_ERROR || d === E.MANIFEST_LOAD_TIMEOUT ||
-                        d === E.MANIFEST_PARSING_ERROR) {
-                    fallback(d);
-                    return;
-                }
-                if (data.type === Hls.ErrorTypes.NETWORK_ERROR && netRetries < 3) {
-                    netRetries++;
-                    log("network error, retry " + netRetries);
-                    try { instance.startLoad(); } catch (e) {}
-                } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !mediaRecovered) {
-                    mediaRecovered = true;
-                    try { instance.recoverMediaError(); } catch (e) {}
-                } else {
-                    fallback(data.details || "ошибка");
-                }
-            });
-            instance.loadSource(url);
-            instance.attachMedia(video);
+            if (data.type === Hls.ErrorTypes.NETWORK_ERROR && netRetries < 3) {
+                netRetries++;
+                log("network error, retry " + netRetries);
+                hls.startLoad();
+            } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !mediaRecovered) {
+                mediaRecovered = true;
+                hls.recoverMediaError();
+            } else {
+                fallback(data.details || "ошибка");
+            }
         });
+        hls.loadSource(url);
+        hls.attachMedia(player);
     }
 
-    /* ---- Часы поверх видео ---- */
-    var clockTimer = null;
-    function startClock(pos) {
-        var el = document.getElementById("clock");
-        if (!el || !pos) return;
-        el.className = pos;
-        function tick() {
-            var d = new Date();
-            el.innerHTML = "";
-            el.appendChild(document.createTextNode(
-                pad2(d.getHours()) + ":" + pad2(d.getMinutes())));
-            el.style.display = "block";
+    this.init = function () {
+        player = document.getElementById("player");
+        player.addEventListener("canplay", onReady);
+        player.addEventListener("error", onError);
+        player.addEventListener("ended", onEnded);
+        player.addEventListener("waiting", onWaiting);
+        player.addEventListener("play", onContinue);
+        player.addEventListener("playing", onPlaying);
+        player.addEventListener("pause", onPaused);
+        player.addEventListener("seeked", onContinue);
+        player.addEventListener("abort", onContinue);
+    };
+    this.ready = function () {
+        if (!player) { TVXVideoPlugin.error("Плеер не инициализирован"); return; }
+        url = TVXServices.urlParams.get("url") || "";
+        setupTimeline();
+        if (!url) { TVXVideoPlugin.warn("Нет адреса потока"); return; }
+        lines = [url].concat((TVXServices.urlParams.get("alt") || "").split(" ")).filter(function (u) { return !!u; });
+        lineIdx = 0;
+        forceNative = TVXServices.urlParams.get("e") === "native";
+        RemoteKeys.start();
+        startLine();
+    };
+    this.dispose = function () {
+        clearPic();
+        clearLineTimer();
+        destroyHls();
+        if (player) {
+            player.removeEventListener("canplay", onReady);
+            player.removeEventListener("error", onError);
+            player.removeEventListener("ended", onEnded);
+            player.removeEventListener("waiting", onWaiting);
+            player.removeEventListener("play", onContinue);
+            player.removeEventListener("playing", onPlaying);
+            player.removeEventListener("pause", onPaused);
+            player.removeEventListener("seeked", onContinue);
+            player.removeEventListener("abort", onContinue);
+            try { player.pause(); player.removeAttribute("src"); player.load(); } catch (e) {}
+            player = null;
         }
-        tick();
-        clockTimer = setInterval(tick, 10000);
-    }
+    };
+    this.play = function () { if (player) player.play(); };
+    this.pause = function () { if (player) player.pause(); };
+    this.stop = function () { if (player) player.pause(); };
+    this.getDuration = function () { return TL ? tlDur() : player ? player.duration : 0; };
+    this.getPosition = function () { return TL ? tlPos() : player ? player.currentTime : 0; };
+    this.setPosition = function (p) { if (TL) tlSeek(p); else if (player) player.currentTime = p; };
+    this.setVolume = function (v) { if (player) player.volume = v / 100; };
+    this.getVolume = function () { return player ? player.volume * 100 : 100; };
+    this.setMuted = function (m) { if (player) player.muted = m; };
+    this.isMuted = function () { return player ? player.muted : false; };
+    this.getSpeed = function () { return player ? player.playbackRate : 1; };
+    this.setSpeed = function (s) { if (player) player.playbackRate = s; };
+    /** Сообщения от MSX (свойства trigger:* канала): fg — на экране только видео, pl — панель плеера. */
+    this.handleData = function (data) { RemoteKeys.scene(data && data.message); };
+    this.getUpdateData = function () {
+        return { position: this.getPosition(), duration: this.getDuration(), speed: this.getSpeed() };
+    };
+}
 
-    /* ---- Кнопки пульта ----
-       MSX не даёт переназначить стрелки в плеере, поэтому фокус забирает
-       плагин; необработанное отдаём MSX действием key:code:N. Пока открыто
-       окно MSX (панель/список/программа), все кнопки — MSX. */
-    var RemoteKeys = (function () {
-        var on = false, archive = false, forward = false;
-        var num = "", numTimer = null;
-        var BACK = { 8: 1, 27: 1, 461: 1, 10009: 1, 4: 1, 166: 1 };
-        function act(a) { tvx("executeAction", a); }
-        function grab() {
-            try { window.focus(); } catch (e) {}
-            try {
-                document.body.setAttribute("tabindex", "-1");
-                document.body.focus();
-            } catch (e) {}
+/**
+ * Кнопки пульта. MSX сам не даёт переназначить стрелки в плеере (любая открывает панель), поэтому
+ * фокус забирает наш плагин: нажатия приходят сюда, а всё, что мы не обрабатываем, отдаём MSX
+ * действием «key:code:N». Пока открыто окно MSX (панель, список, программа), все кнопки передаём
+ * MSX. «Назад» на Android до страницы не доходит, поэтому о возврате к видео узнаём от MSX:
+ * свойство канала trigger:foreground → сообщение «fg» (handleData). Новый канал — плагин запускается заново.
+ */
+var RemoteKeys = (function () {
+    var on = false, arc = false, forward = false, num = "", numTimer = null;
+    var BACK = { 8: 1, 27: 1, 461: 1, 10009: 1, 4: 1, 166: 1 };
+    function act(a) { TVXVideoPlugin.executeAction(a); }
+    function grab() {
+        try { window.focus(); } catch (e) { }
+        try { document.body.setAttribute("tabindex", "-1"); document.body.focus(); } catch (e) { }
+    }
+    function pass(e) { act("key:code:" + e.keyCode); }
+    /** Окно MSX открыто — отдаём фокус MSX: его кнопки (пауза, перемотка) работают только от «живых» нажатий. */
+    function release() {
+        forward = true;
+        try { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); } catch (e) { }
+        try { window.parent.focus(); } catch (e) { }
+    }
+    function digit(e) {
+        var c = e.keyCode;
+        if (c >= 48 && c <= 57) return c - 48;
+        if (c >= 96 && c <= 105) return c - 96;
+        return -1;
+    }
+    function showNum() {
+        var el = document.getElementById("num");
+        if (!el) return;
+        el.innerHTML = num || "";
+        el.style.display = num ? "block" : "none";
+    }
+    function gotoNum() {
+        var n = parseInt(num, 10);
+        if (numTimer) { clearTimeout(numTimer); numTimer = null; }
+        num = ""; showNum();
+        if (n > 0) act("player:goto:number:" + n);
+    }
+    function onKey(e) {
+        var c = e.keyCode, d;
+        if (!on) return;
+        e.preventDefault(); e.stopPropagation();
+        if (forward) {
+            pass(e);
+            if (BACK[c]) forward = false;
+            return;
         }
-        function release() {
-            forward = true;
-            try {
-                if (document.activeElement && document.activeElement.blur) {
-                    document.activeElement.blur();
-                }
-            } catch (e) {}
-            try { window.parent.focus(); } catch (e) {}
+        d = digit(e);
+        if (d >= 0) {
+            if (num.length >= 4) num = "";
+            num += String(d); showNum();
+            if (numTimer) clearTimeout(numTimer);
+            numTimer = setTimeout(gotoNum, num.length >= 4 ? 300 : 2000);
+            return;
         }
-        function digit(e) {
-            var c = e.keyCode;
-            if (c >= 48 && c <= 57) return c - 48;
-            if (c >= 96 && c <= 105) return c - 96;
-            return -1;
+        if (num) { // набор номера: OK — перейти сразу, «Назад» — отменить
+            if (c === 13) { gotoNum(); return; }
+            if (BACK[c]) { if (numTimer) clearTimeout(numTimer); numTimer = null; num = ""; showNum(); return; }
         }
-        function showNum() {
-            var el = document.getElementById("num");
-            if (!el) return;
-            el.innerHTML = num || "";
-            el.style.display = num ? "block" : "none";
+        switch (c) {
+            case 37: act(arc ? "player:seek:-60" : "player:prev"); return;
+            case 39: act(arc ? "player:seek:+60" : "player:next"); return;
+            case 38: release(); act("interaction:commit:message:keep"); return; // список каналов, канал играет фоном
+            case 40: // программа передач канала — поверх панели плеера: закроют программу, панель скроется — придёт «fg»
+                release(); act("player:show");
+                setTimeout(function () { act("player:button:content:execute"); }, 300);
+                return;
+            case 13: pass(e); release(); return;                                  // панель плеера MSX
         }
-        function gotoNum() {
-            var n = parseInt(num, 10);
-            if (numTimer) { clearTimeout(numTimer); numTimer = null; }
-            num = "";
-            showNum();
-            if (n > 0) act("player:goto:number:" + n);
-        }
-        function onKey(e) {
+        pass(e);
+    }
+    return {
+        /** На экране только видео (fg) — кнопки снова наши; панель или окно MSX — отдаём кнопки MSX. */
+        scene: function (m) {
             if (!on) return;
-            var c = e.keyCode, d = digit(e);
-            if (e.preventDefault) e.preventDefault();
-            if (e.stopPropagation) e.stopPropagation();
-            if (forward) {
-                // Окно MSX открыто: все кнопки принадлежат ему.
-                act("key:code:" + c);
-                if (BACK[c]) forward = false;
-                return;
-            }
-            if (d >= 0) {
-                if (num.length >= 4) num = "";
-                num += String(d);
-                showNum();
-                if (numTimer) clearTimeout(numTimer);
-                numTimer = setTimeout(gotoNum, num.length >= 4 ? 300 : 2000);
-                return;
-            }
-            if (num) {
-                if (c === 13) { gotoNum(); return; }
-                if (BACK[c]) {
-                    if (numTimer) clearTimeout(numTimer);
-                    numTimer = null; num = ""; showNum();
-                    return;
-                }
-            }
-            switch (c) {
-                case 37: // ◄
-                    act(archive ? "player:seek:-60" : "player:prev");
-                    return;
-                case 39: // ►
-                    act(archive ? "player:seek:+60" : "player:next");
-                    return;
-                case 38: // ▲ список каналов поверх видео
-                    release();
-                    act("interaction:commit:message:keep");
-                    return;
-                case 40: // ▼ программа передач поверх панели плеера
-                    release();
-                    act("player:show");
-                    setTimeout(function () { act("player:button:content:execute"); }, 300);
-                    return;
-                case 13: // OK — панель плеера MSX
-                    act("key:code:" + c);
-                    release();
-                    return;
-                default:
-                    act("key:code:" + c);
-                    return;
-            }
-        }
-        return {
-            start: function () {
-                var P = TVXServices.urlParams;
-                on = P.get("keys") === "1";
-                archive = P.get("arc") === "1";
-                forward = false;
-                num = "";
-                showNum();
-                if (!on) return;
-                document.addEventListener("keydown", onKey, true);
-                window.addEventListener("blur", function () {
-                    if (on && !forward) setTimeout(grab, 200);
-                });
-                grab();
-            },
-            stop: function () {
-                on = false;
-                document.removeEventListener("keydown", onKey, true);
-                if (numTimer) clearTimeout(numTimer);
-            },
-            scene: function (message) {
-                if (!on) return;
-                if (message === "fg") { forward = false; grab(); }
-                else if (message === "pl") release();
-            }
-        };
-    })();
-
-    /* ---- Плагин MSX ---- */
-    function Player() {
-        this.init = function () {
-            video = document.getElementById("player");
-            if (!video) return;
-            video.addEventListener("canplay", onReady);
-            video.addEventListener("error", onError);
-            video.addEventListener("ended", onEnded);
-            video.addEventListener("waiting", onWaiting);
-            video.addEventListener("playing", onPlaying);
-            video.addEventListener("pause", onPaused);
-            video.addEventListener("seeked", function () { tvx("stopLoading"); });
-        };
-        this.ready = function () {
-            if (!video) { tvx("error", "Плеер не инициализирован"); return; }
+            if (m === "fg") { forward = false; grab(); }
+            else if (m === "pl") release();
+        },
+        start: function () {
             var P = TVXServices.urlParams;
-            url = P.get("url") || "";
-            ua = P.get("ua") || "";
-            ref = P.get("ref") || "";
-            natUrl = P.get("nat") || "";
-            setupTimeline();
-            if (!url) { tvx("warn", "Нет адреса потока"); return; }
-            lines = [url].concat((P.get("alt") || "").split(" "))
-                .filter(function (u) { return !!u; });
-            lineIdx = 0;
-            startClock(P.get("clk"));
-            RemoteKeys.start();
-            startLine();
-        };
-        this.dispose = function () {
-            disposed = true;
-            clearPic();
-            clearLineTimer();
-            if (seekTimer) clearTimeout(seekTimer);
-            if (clockTimer) clearInterval(clockTimer);
-            RemoteKeys.stop();
-            destroyHls();
-            if (video) {
-                try { video.pause(); } catch (e) {}
-                resetElement();
-                video = null;
+            on = P.get("keys") === "1";
+            arc = P.get("arc") === "1";
+            forward = false; num = ""; showNum();
+            if (!on) return;
+            if (!this.bound) {
+                this.bound = true;
+                document.addEventListener("keydown", onKey, true);
+                // Фокус ушёл к MSX, а окна MSX нет (мы не в режиме передачи) — забираем обратно.
+                window.addEventListener("blur", function () { if (on && !forward) setTimeout(grab, 200); });
             }
-        };
-        this.play = function () { safePlay(); };
-        this.pause = function () { if (video) try { video.pause(); } catch (e) {} };
-        this.stop = function () { if (video) try { video.pause(); } catch (e) {} };
-        this.getDuration = function () {
-            return TL ? tlDur() : video && isFinite(video.duration) ? video.duration : 0;
-        };
-        this.getPosition = function () {
-            return TL ? tlPos() : video ? video.currentTime : 0;
-        };
-        this.setPosition = function (pos) {
-            if (TL) tlSeek(pos);
-            else if (video && isFinite(pos)) {
-                try { video.currentTime = pos; } catch (e) {}
-            }
-        };
-        this.setVolume = function (v) {
-            if (video) video.volume = Math.max(0, Math.min(1, v / 100));
-        };
-        this.getVolume = function () {
-            return video ? Math.round(video.volume * 100) : 100;
-        };
-        this.setMuted = function (m) { if (video) video.muted = !!m; };
-        this.isMuted = function () { return video ? video.muted : false; };
-        this.getSpeed = function () { return video ? video.playbackRate : 1; };
-        this.setSpeed = function (s) { if (video && s > 0) video.playbackRate = s; };
-        this.handleData = function (data) {
-            RemoteKeys.scene(data && data.message);
-        };
-        this.getUpdateData = function () {
-            return { position: this.getPosition(), duration: this.getDuration(),
-                     speed: this.getSpeed() };
-        };
-    }
-
-    if (typeof TVXPluginTools !== "undefined" &&
-            typeof TVXPluginTools.onReady === "function") {
-        TVXPluginTools.onReady(function () {
-            TVXVideoPlugin.setupPlayer(new Player());
-            TVXVideoPlugin.init();
-        });
-    }
+            grab();
+        }
+    };
 })();
+
+/** Системное время поверх видео: ?clk=tl|tr|bl|br (нет параметра — часы выключены). */
+function startClock() {
+    var m = /[?&]clk=(tl|tr|bl|br)(&|$)/.exec(window.location.search), el = document.getElementById("clock");
+    if (!m || !el) return;
+    el.className = m[1];
+    el.style.display = "block";
+    function two(n) { return (n < 10 ? "0" : "") + n; }
+    function tick() {
+        var d = new Date();
+        el.innerHTML = two(d.getHours()) + ":" + two(d.getMinutes());
+        setTimeout(tick, 1000 * (60 - d.getSeconds()) + 50);
+    }
+    tick();
+}
+
+TVXPluginTools.onReady(function () {
+    startClock();
+    TVXVideoPlugin.setupPlayer(new IptvVideo());
+    TVXVideoPlugin.init();
+});

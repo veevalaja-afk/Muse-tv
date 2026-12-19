@@ -1,10 +1,9 @@
-# Muse TV 0.3.0 — IPTV-плеер для Media Station X
+# Muse TV 0.4.0 — IPTV-плеер для Media Station X
 
 Приложение для телевизоров с Media Station X (MSX): показывает каналы из
-M3U-плейлистов пользователя. Написано с нуля, чистый ES5 для старых
-браузеров телевизоров, интерфейс полностью на русском. Интерфейс и
-управление привычные: меню слева с категориями, списки целиком, колонка
-справа с программой, долгое OK — избранное, программа по дням с архивом.
+M3U-плейлистов пользователя. Версия 0.4.0 — полная копия IPTV Player
+(veeiptv.duckdns.org) с адаптацией только адресов, названия и версии;
+дальнейшие оптимизации вносятся поэтапно, по пунктам.
 
 **Боевое размещение:** репозиторий
 [veevalaja-afk/Muse-tv](https://github.com/veevalaja-afk/Muse-tv),
@@ -15,9 +14,6 @@ GitHub Pages, домен **veemuse.duckdns.org**.
 
 ## Что умеет
 
-- При первом запуске встроенный плейлист **«Эфирные»** (открытые
-  трансляции с veeiptv.duckdns.org) обычным плейлистом — приложение
-  сразу живое, свой плейлист добавляется рядом.
 - Несколько плейлистов: добавление **по ссылке** и **по коду** с экранной
   клавиатуры (РУС/ENG, регистр, код маскируется), переименование, смена
   ссылки, удаление, обновление. Перенос `#PLAYLIST` / `#X-SOURCE-URL` /
@@ -135,11 +131,9 @@ M3U без `#EXTINF` отклоняется как не-плейлист.
 ```
 node --check msx/js/app.js
 node --check msx/js/video.js
-node test/parser.test.js
-node test/msx-sim.test.js
+node test/smoke.test.js
 python3 test/addcode_test.py
 python3 tools/addcode.py --name Тест --url http://example.com/list.m3u --code TestCode12345 --out-dir /tmp/out
-node test/code-roundtrip.js TestCode12345 /tmp/out/*.txt
 python3 tools/bump-version.py --check
 ```
 

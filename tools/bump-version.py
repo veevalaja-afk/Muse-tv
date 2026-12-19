@@ -3,10 +3,8 @@
 """
 Синхронизация версии Muse TV во всех местах, где она записана текстом:
 
-  msx/js/app.js     var VERSION = "X.Y.Z"; и шапка «Muse TV X.Y.Z — ...»
+  msx/js/app.js     var VERSION = "X.Y.Z";
   msx/start.json    "version": "X.Y.Z" и plugin.html?v=X.Y.Z в параметре
-  msx/plugin.html   js/app.js?v=X.Y.Z
-  msx/video.html    js/video.js?v=X.Y.Z
   README.md         заголовок «# Muse TV X.Y.Z — ...»
 
 Чужие ?v= не трогаются: например, js/lib/tvx-plugin.min.js?v=0.0.79 —
@@ -34,17 +32,10 @@ VERSION_RE = r"\d+\.\d+\.\d+"
 TARGETS = [
     ("msx/js/app.js", [
         ("VERSION", re.compile(r'(var VERSION\s*=\s*")(' + VERSION_RE + r')(")')),
-        ("шапка", re.compile(r"(Muse TV )(" + VERSION_RE + r")( —)")),
     ]),
     ("msx/start.json", [
         ('"version"', re.compile(r'("version"\s*:\s*")(' + VERSION_RE + r')(")')),
         ("plugin.html?v=", re.compile(r"(plugin\.html\?v=)(" + VERSION_RE + r")()")),
-    ]),
-    ("msx/plugin.html", [
-        ("app.js?v=", re.compile(r"(js/app\.js\?v=)(" + VERSION_RE + r")()")),
-    ]),
-    ("msx/video.html", [
-        ("video.js?v=", re.compile(r"(js/video\.js\?v=)(" + VERSION_RE + r")()")),
     ]),
     ("README.md", [
         ("заголовок", re.compile(r"^(# Muse TV )(" + VERSION_RE + r")()", re.MULTILINE)),
