@@ -51,12 +51,7 @@ const t0 = Date.now();
 const bp = app.parseM3u(big);
 const parseMs = Date.now() - t0;
 assert.strictEqual(bp.channels.length, 5000);
-const idx = bp.channels.map((_, i) => i);
-const pg = app.paginate(idx, 49);
-assert.strictEqual(pg.pages, 50);
-assert.strictEqual(pg.items.length, 100);
-assert.strictEqual(app.paginate(idx, 999).page, 49, "страница зажимается");
-console.log("5000 каналов: разбор за " + parseMs + " мс, страниц " + pg.pages + " по " + app.PAGE_SIZE);
+console.log("5000 каналов: разбор за " + parseMs + " мс");
 
 // --- SHA-256 / код плейлиста ---
 assert.strictEqual(app.sha256Hex("abc"),
@@ -159,7 +154,7 @@ if (typeof app.sanitizeSettings === "function") {
         assert.ok(s && typeof s === "object" && !Array.isArray(s),
             "sanitizeSettings(" + JSON.stringify(bad) + ") даёт объект настроек");
     });
-    const good = app.sanitizeSettings({ player: "hls", showHidden: true });
+    const good = app.sanitizeSettings({ player: "hls", showHidden: true, v: 3 });
     if ("player" in good) assert.strictEqual(good.player, "hls", "валидный player сохранён");
     if ("showHidden" in good) assert.strictEqual(good.showHidden, true, "валидный showHidden сохранён");
     const fixed = app.sanitizeSettings({ player: "bogus-value", showHidden: "да" });
@@ -199,6 +194,78 @@ if (typeof app.sanitizePlaylists === "function") {
     console.log("ПРОПУЩЕНО: app.sanitizePlaylists не экспортирована");
 }
 if (skipped.length) console.log("Пропущено проверок: " + skipped.join("; "));
+
+
+// --- Новое в 0.3.0 ---
+// #X-ALT запасные линии, #X-SOURCE-URL, #X-FAV, catchup из заголовка
+const altP = app.parseM3u([
+    "#EXTM3U catchup-days=5",
+    "#PLAYLIST:Перенос",
+    "#X-SOURCE-URL:http://prov/list.m3u",
+    "#X-FAV:http://x/a.m3u8",
+    '#EXTINF:-1 group-title="Эфир",Канал А',
+    "#X-ALT:http://x/a2.m3u8",
+    "#X-ALT:http://rutube.ru/a.m3u8",
+    "http://x/a.m3u8",
+    '#EXTINF:-1 catchup="flussonic",Канал Б',
+    "http://x/b/index.m3u8?token=1"
+].join("\n"));
+assert.strictEqual(altP.sourceUrl, "http://prov/list.m3u");
+assert.deepStrictEqual(altP.favUrls, ["http://x/a.m3u8"]);
+assert.deepStrictEqual(altP.channels[0].alt, ["http://x/a2.m3u8", "http://rutube.ru/a.m3u8"]);
+assert.strictEqual(altP.channels[0].catchupDays, 5, "catchup-days из заголовка");
+assert.strictEqual(altP.channels[1].catchupDays, 5);
+assert.ok(app.webBlocked("http://rutube.ru/a.m3u8"));
+assert.ok(app.webBlocked("https://www.ntv.ru/x.m3u8"));
+assert.ok(!app.webBlocked("http://x/a.m3u8"));
+
+// catchup по умолчанию 7 дней, tvg-rec
+const cuP = app.parseM3u([
+    "#EXTM3U",
+    '#EXTINF:-1 catchup="default",А',
+    "http://x/a.m3u8",
+    '#EXTINF:-1 tvg-rec="3",Б',
+    "http://x/b.m3u8",
+    "#EXTINF:-1,В",
+    "http://x/c.m3u8"
+].join("\n"));
+assert.strictEqual(cuP.channels[0].catchupDays, 7);
+assert.strictEqual(cuP.channels[1].catchupDays, 3);
+assert.strictEqual(cuP.channels[2].catchupDays, 0);
+
+// archiveUrl: flussonic, append-шаблон, utc/lutc
+assert.strictEqual(
+    app.archiveUrl({ url: "http://x/b/index.m3u8?token=1", catchup: "flussonic", catchupSource: "" }, 1000, 3600, 5000),
+    "http://x/b/index-1000-3600.m3u8?token=1");
+assert.strictEqual(
+    app.archiveUrl({ url: "http://x/a.m3u8", catchup: "append", catchupSource: "?utc={utc}&lutc={lutc}" }, 1000, 3600, 5000),
+    "http://x/a.m3u8?utc=1000&lutc=5000");
+assert.strictEqual(
+    app.archiveUrl({ url: "http://x/a.m3u8?t=1", catchup: "", catchupSource: "" }, 1000, 3600, 5000),
+    "http://x/a.m3u8?t=1&utc=1000&lutc=5000");
+assert.strictEqual(
+    app.archiveUrl({ url: "http://x/a.m3u8", catchup: "", catchupSource: "http://y/{Y}-{m}-{d}_{H}{M}{S}" }, 0, 60, 10),
+    "http://y/1970-01-01_000000");
+
+// epgNorm: скобки, качество, сдвиг +N; ключи избранного не затронуты
+assert.strictEqual(app.epgNorm("Первый канал FHD"), "первыйканал");
+assert.strictEqual(app.epgNorm("Россия 1 (+2)"), "россия1+2");
+assert.strictEqual(app.epgNorm("НТВ [HD]"), "нтв");
+assert.strictEqual(app.epgNorm("Матч ТВ 25fps"), "матчтв");
+
+// Настройки: миграция 0.2.0 -> HLS.js, явный выбор 0.3.0 сохраняется
+assert.strictEqual(app.sanitizeSettings(null).player, "hls");
+assert.strictEqual(app.sanitizeSettings({ player: "native" }).player, "hls",
+    "старый дефолт native один раз переводится на hls");
+assert.strictEqual(app.sanitizeSettings({ player: "native", v: 3 }).player, "native");
+assert.strictEqual(app.sanitizeSettings({ player: "ext", v: 3 }).player, "ext");
+assert.strictEqual(app.sanitizeSettings({ clock: true, clockPos: "bl", v: 3 }).clockPos, "bl");
+assert.strictEqual(app.sanitizeSettings({ clockPos: "xx", v: 3 }).clockPos, "tr");
+
+// nowNext: следующая передача до начала первой
+const nn2 = app.nowNext([[200, 30, "B"]], 150);
+assert.strictEqual(nn2.cur, null);
+assert.strictEqual(nn2.next[2], "B");
 
 // --- Реальный плейлист «Эфирные», если передан путь ---
 if (process.argv[2]) {

@@ -2,26 +2,49 @@
 <html>
 <head>
     <meta charset="UTF-8">
+    <!-- Адрес потока (с токеном) в ?url= не должен уходить чужим сайтам в Referer -->
     <meta name="referrer" content="no-referrer">
-    <title>Muse TV — плеер</title>
+    <title>Muse TV — видео</title>
     <style>
-        html, body { margin: 0; padding: 0; background: #000; width: 100%; height: 100%; overflow: hidden; }
-        video { width: 100%; height: 100%; }
+        html, body { margin: 0; padding: 0; width: 100%; height: 100%;
+                     background: #000; overflow: hidden; }
+        video { position: absolute; left: 0; top: 0; width: 100%; height: 100%;
+                background: #000; }
+        #status { display: none; position: absolute; left: 4%; right: 4%; bottom: 4%;
+                  padding: 12px 18px; background: rgba(0,0,0,0.75); color: #fff;
+                  font-family: sans-serif; font-size: 2vw; line-height: 1.4;
+                  border-radius: 0.5vw; }
+        /* Часы поверх видео: белые на чёрном, в выбранном углу */
+        #clock { display: none; position: absolute; z-index: 5;
+                 padding: 0.37vh 0.73vw; background: #000; color: #fff;
+                 font-family: sans-serif; font-weight: bold; font-size: 2.78vh;
+                 line-height: 1.25; border-radius: 0.56vh;
+                 font-variant-numeric: tabular-nums; }
+        #clock.tl { left: 2.5vw; top: 3.7vh; }
+        #clock.tr { right: 2.5vw; top: 3.7vh; }
+        #clock.bl { left: 2.5vw; bottom: 3.7vh; }
+        #clock.br { right: 2.5vw; bottom: 3.7vh; }
+        /* Набор номера канала цифрами пульта */
+        #num { display: none; position: absolute; z-index: 6; right: 2.5vw; top: 3.7vh;
+               padding: 0.6vh 1.4vw; background: rgba(0,0,0,0.8); color: #fff;
+               font-family: sans-serif; font-weight: bold; font-size: 7vh;
+               line-height: 1.15; border-radius: 1vh; border: 0.4vh solid #E53935;
+               font-variant-numeric: tabular-nums; }
     </style>
-    <!-- tvx-plugin лежит локально (js/lib); если не загрузился — синхронный фолбэк на CDN
-         автора MSX через document.write во время парсинга, чтобы TVX-глобалы появились
-         до video.js (см. подробный комментарий в plugin.html).
-         hls.js здесь НЕ подключается: video.js грузит его лениво и только если нативный
-         HLS недоступен/не сработал. -->
+    <!-- tvx-plugin локально; не загрузился — синхронный фолбэк на CDN автора MSX.
+         hls.js не подключается здесь: video.js грузит его лениво. -->
     <script type="text/javascript" src="js/lib/tvx-plugin.min.js?v=0.0.79"></script>
     <script type="text/javascript">
         if (typeof TVXPluginTools === "undefined") {
             document.write('<script type="text/javascript" src="//msx.benzac.de/js/tvx-plugin.min.js"><\/script>');
         }
     </script>
-    <script type="text/javascript" src="js/video.js?v=0.2.0"></script>
+    <script type="text/javascript" src="js/video.js?v=0.3.0"></script>
 </head>
 <body>
-    <video id="v" autoplay></video>
+    <video id="player" playsinline="playsinline"></video>
+    <div id="status"></div>
+    <div id="clock"></div>
+    <div id="num"></div>
 </body>
 </html>
