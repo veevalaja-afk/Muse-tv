@@ -1,9 +1,9 @@
 {
     "name": "Muse TV",
-    "version": "0.6.1",
-    "parameter": "menu:request:interaction:start@http://veemuse.duckdns.org/msx/plugin.html?v=0.6.1",
+    "version": "0.6.2",
+    "parameter": "menu:request:interaction:start@http://veemuse.duckdns.org/msx/plugin.html?v=0.6.2",
     "launcher": {
-        "image": "http://veemuse.duckdns.org/msx/img/logo-tile.png",
+        "image": "http://veemuse.duckdns.org/msx/img/logo-tile.png?v=2",
         "color": "#000000"
     }
 }

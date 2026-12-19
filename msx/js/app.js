@@ -7,11 +7,13 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.6.1";
+    var VERSION = "0.6.2";
     var BASE = window.location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");
     var SELF = window.location.href.replace(/[?#].*$/, ""); // plugin.html (или тестовая копия)
     /* Оформление как в Android-версии: тёмно-синий фон, карточки #262E42, акцент красный. */
-    var BG = BASE + "img/bg.png";
+    // ?v= — MSX запоминает картинки (в 0.4.0–0.6.0 они были битыми), с версией в адресе берёт заново.
+    var IMGV = "?v=" + VERSION;
+    var BG = BASE + "img/bg.png" + IMGV;
     var C = { card: "#262E42", logo: "#1B2233", panel: "rgba(22,29,46,0.92)", bar: "#DDE2EE", barBack: "#4A5470", accent: "#E53935" };
     var EPG = "https://veeiptv.duckdns.org/epg/";
     var CLOCK = "{ico:access-time} {now:time:hh:mm}";
@@ -747,7 +749,7 @@
         var list = playlists(), cur = playlistById(currentId()), m = [], i, cnt = {}, vis, hg, f;
         if (!cur) {
             return {
-                logo: BASE + "img/logo.png", logoSize: "large", headline: APP_NAME, extension: CLOCK, flag: "iptv", background: BG, style: "flat-separator", menu: [
+                logo: BASE + "img/logo.png" + IMGV, logoSize: "large", headline: APP_NAME, extension: CLOCK, flag: "iptv", background: BG, style: "flat-separator", menu: [
                     { icon: "add", label: "Добавить плейлист", data: req("kbd.add") },
                     { icon: "vpn-key", label: "Или ввести код", data: req("kbd.code") },
                     { icon: "help-outline", label: "О программе", data: req("about") }
@@ -770,7 +772,7 @@
         if (!EFIR_APP) m.push({ icon: "playlist-play", label: "Плейлисты", extensionLabel: esc(cur.name), data: req("pls") });
         m.push({ icon: "settings", label: "Настройки", data: req("settings") });
         if (!PL) m.unshift({ icon: "error", label: "Плейлист не загружен", data: errorContent(loadError || "нет связи") });
-        return { logo: BASE + "img/logo.png", logoSize: "large", headline: EFIR_APP ? APP_NAME : esc(cur.name), extension: CLOCK, flag: EFIR_APP ? "efirtv" : "iptv", background: BG, style: "flat-separator", menu: m };
+        return { logo: BASE + "img/logo.png" + IMGV, logoSize: "large", headline: EFIR_APP ? APP_NAME : esc(cur.name), extension: CLOCK, flag: EFIR_APP ? "efirtv" : "iptv", background: BG, style: "flat-separator", menu: m };
     }
 
     function listContent(key) {
