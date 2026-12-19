@@ -719,10 +719,14 @@
             // Из меню ▲ нельзя запускать поверх старого плеера: MSX тогда не присылает
             // «background» при выходе, и канал играет фоном. Закрыть плеер и меню,
             // затем запустить канал как из обычного меню.
-            keepUntil = new Date().getTime() + 3000; playingCh = -1;
-            act("player:eject");
+            // Сначала закрыть само меню (вернуться в плеер), потом плеер, потом запуск.
+            keepUntil = new Date().getTime() + 4000; playingCh = -1;
             act("back");
-            setTimeout(function () { act("playlist:data", { items: items }); }, 700);
+            setTimeout(function () {
+                act("player:eject");
+                act("back");
+                setTimeout(function () { act("playlist:data", { items: items }); }, 700);
+            }, 500);
             return;
         }
         act("playlist:data", { items: items });
