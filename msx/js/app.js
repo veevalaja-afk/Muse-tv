@@ -1,5 +1,5 @@
 /******************************************************************************
- * Muse TV 0.1.7 — IPTV-плеер для Media Station X (interaction plugin).
+ * Muse TV 0.1.8 — IPTV-плеер для Media Station X (interaction plugin).
  * Написан с нуля, чистый ES5 для старых браузеров телевизоров.
  * Чистые функции (парсер M3U, ключи каналов, постраничность, поиск, EPG)
  * экспортируются для node-тестов; браузерная часть включается только в MSX.
@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.1.7";
+    var VERSION = "0.1.8";
     var PAGE_SIZE = 100;
 
     /* ============================ Чистые функции ============================ */
@@ -630,28 +630,39 @@
     }
     function keyboardPage() {
         var kb = S.kb, rows = KB_LAYOUTS[kb.layout], items = [], r, c, ch;
-        items.push({ icon: "keyboard", label: esc(kb.value || "…"), extensionLabel: kbTitle() });
+        items.push({ id: "kv", type: "space", layout: "0,0,12,1", color: "msx-black-soft",
+            text: "{col:msx-white}" + esc(kb.value) + "{col}{txt:msx-white-soft:▏}" });
         for (r = 0; r < rows.length; r++) {
             for (c = 0; c < rows[r].length; c++) {
                 ch = rows[r].charAt(c);
                 if (kb.upper) ch = ch.toUpperCase();
-                items.push({ label: esc(ch), action: "interaction:commit", data: { a: "key", k: ch } });
+                items.push({ id: "k" + r + "_" + c, type: "button", layout: c + "," + (r + 1) + ",1,1",
+                    label: esc(ch), action: "interaction:commit", data: { a: "key", k: ch } });
             }
         }
-        items.push({ icon: "language", label: kb.layout === "ru" ? "EN" : "РУС", action: "interaction:commit", data: { a: "kblayout" } });
-        items.push({ icon: "symbols", label: "#+=", action: "interaction:commit", data: { a: "kbsym" } });
-        items.push({ label: "⇧", action: "interaction:commit", data: { a: "kbupper" } });
-        items.push({ label: "Пробел", action: "interaction:commit", data: { a: "key", k: " " } });
-        items.push({ icon: "backspace", label: "⌫", action: "interaction:commit", data: { a: "kbback" } });
-        items.push({ icon: "clear", label: "Очистить", action: "interaction:commit", data: { a: "kbclear" } });
-        items.push({ icon: "done", label: "Готово", action: "interaction:commit", data: { a: "kbdone" } });
-        return { type: "pages", headline: kbTitle(), template: { type: "separate", layout: "0,0,1,1" }, items: items };
+        function ctl(id, layout, icon, label, a, k) {
+            items.push({ id: id, type: "button", layout: layout, icon: icon || null, label: label || null,
+                action: "interaction:commit", data: { a: a, k: k } });
+        }
+        ctl("kupper", "0,5,1,1", kb.upper ? "keyboard-capslock" : "keyboard-arrow-up", "", "kbupper");
+        ctl("klang", "1,5,2,1", "", kb.layout === "ru" ? "EN" : "РУС", "kblayout");
+        ctl("ksym", "3,5,1,1", "", "#+=", "kbsym");
+        ctl("kspace", "4,5,3,1", "space-bar", "", "key", " ");
+        ctl("kback", "7,5,1,1", "backspace", "", "kbback");
+        ctl("kclear", "8,5,2,1", "", "Очистить", "kbclear");
+        ctl("kdone", "10,5,2,1", "", "Готово", "kbdone");
+        if (items[1]) items[1].focus = true;
+        return { type: "pages", headline: kbTitle(), cache: false, reuse: false, restore: false,
+            pages: [{ items: items }] };
     }
     function openKeyboard(mode, initial, layout) {
         S.kb = { mode: mode, value: initial || "", layout: layout || "en", upper: false, plId: null };
         return keyboardPage();
     }
-    function refreshKeyboard() { act("content:data", keyboardPage()); }
+    function refreshKeyboard() {
+        if (S.kb) act("update:content:kv", { text: "{col:msx-white}" + esc(S.kb.value) + "{col}{txt:msx-white-soft:▏}" });
+    }
+    function refreshKeyboardFull() { act("content:data", keyboardPage()); }
 
     /* ============================ Действия ============================ */
     function playAction(ch, urlOverride) {
@@ -876,9 +887,9 @@
             case "key": if (kb) { kb.value += d.k; refreshKeyboard(); } break;
             case "kbback": if (kb) { kb.value = kb.value.slice(0, -1); refreshKeyboard(); } break;
             case "kbclear": if (kb) { kb.value = ""; refreshKeyboard(); } break;
-            case "kbupper": if (kb) { kb.upper = !kb.upper; refreshKeyboard(); } break;
-            case "kblayout": if (kb) { kb.layout = kb.layout === "ru" ? "en" : "ru"; refreshKeyboard(); } break;
-            case "kbsym": if (kb) { kb.layout = kb.layout === "sym" ? "en" : "sym"; refreshKeyboard(); } break;
+            case "kbupper": if (kb) { kb.upper = !kb.upper; refreshKeyboardFull(); } break;
+            case "kblayout": if (kb) { kb.layout = kb.layout === "ru" ? "en" : "ru"; refreshKeyboardFull(); } break;
+            case "kbsym": if (kb) { kb.layout = kb.layout === "sym" ? "en" : "sym"; refreshKeyboardFull(); } break;
             case "kbdone": {
                 if (!kb) break;
                 var mode = kb.mode, value = kb.value, plId = kb.plId;
