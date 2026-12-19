@@ -1490,8 +1490,7 @@
                 if (new Date().getTime() < keepUntil) keepUntil = 0; else { playingCh = -1; overOpen = false; act("player:eject"); }
                 return;
             }
-            if (data && data.message === "fg") { overOpen = false; return; }
-            if (data && data.message === "tact" && overOpen) {
+            if (data && (data.message === "fg" || data.message === "tact") && overOpen) {
                 overOpen = false;
                 if (playingItems) setTimeout(function () { act("playlist:data", { items: playingItems }); }, 300);
                 return;
