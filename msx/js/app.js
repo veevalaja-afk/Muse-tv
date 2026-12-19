@@ -1,5 +1,5 @@
 /******************************************************************************
- * Muse TV 0.1.4 — IPTV-плеер для Media Station X (interaction plugin).
+ * Muse TV 0.1.5 — IPTV-плеер для Media Station X (interaction plugin).
  * Написан с нуля, чистый ES5 для старых браузеров телевизоров.
  * Чистые функции (парсер M3U, ключи каналов, постраничность, поиск, EPG)
  * экспортируются для node-тестов; браузерная часть включается только в MSX.
@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.1.4";
+    var VERSION = "0.1.5";
     var PAGE_SIZE = 100;
 
     /* ============================ Чистые функции ============================ */
@@ -538,7 +538,7 @@
             { icon: "history", label: "Недавние", data: req("recent") },
             { icon: "live-tv", label: "Все каналы", data: req("all") },
             { icon: "category", label: "Категории", data: req("cats") },
-            { icon: "search", label: "Поиск", data: req("kbd.search") },
+            { icon: "search", label: "Поиск", data: req("kbd:search") },
             { icon: "playlist-play", label: "Плейлисты", data: req("pls") },
             { icon: "settings", label: "Настройки", data: req("settings") },
             { icon: "info", label: "О программе", data: req("about") }
@@ -580,8 +580,8 @@
                 "button:yellow:action": "panel:" + req("plmenu:" + p.id)
             });
         }
-        items.push({ icon: "add", label: "Добавить по ссылке", action: "content:" + req("kbd.add") });
-        items.push({ icon: "vpn-key", label: "Добавить по коду", action: "content:" + req("kbd.code") });
+        items.push({ icon: "add", label: "Добавить по ссылке", action: "content:" + req("kbd:add") });
+        items.push({ icon: "vpn-key", label: "Добавить по коду", action: "content:" + req("kbd:code") });
         return { type: "list", cache: false, template: { type: "control", layout: "0,0,12,1" }, headline: "Плейлисты · жёлтая кнопка — меню плейлиста", items: items };
     }
 
@@ -906,8 +906,8 @@
     function needChannels(cb, makePage) {
         if (!curPlaylist()) {
             cb({ type: "list", cache: false, template: { type: "control", layout: "0,0,12,1" }, headline: "Нет плейлиста · добавьте первый", items: [
-                { icon: "vpn-key", label: "Добавить плейлист по коду", action: "content:" + req("kbd.code") },
-                { icon: "add", label: "Добавить плейлист по ссылке", action: "content:" + req("kbd.add") }
+                { icon: "vpn-key", label: "Добавить плейлист по коду", action: "content:" + req("kbd:code") },
+                { icon: "add", label: "Добавить плейлист по ссылке", action: "content:" + req("kbd:add") }
             ] });
             return;
         }
@@ -976,7 +976,7 @@
                 for (i = 0; i < S.playlists.length; i++) if (S.playlists[i].id === pid) pl = S.playlists[i];
                 callback({ type: "list", cache: false, template: { type: "control", layout: "0,0,12,1" }, headline: pl ? esc(pl.name) : "Плейлист", items: [
                     { icon: "check-circle", label: "Сделать текущим", action: "interaction:commit", data: { a: "plselect", id: pid } },
-                    { icon: "edit", label: "Переименовать", action: "content:" + req("kbd.rename:" + pid) },
+                    { icon: "edit", label: "Переименовать", action: "content:" + req("kbd:rename:" + pid) },
                     { icon: "refresh", label: "Обновить", action: "interaction:commit", data: { a: "plreload" } },
                     { icon: "delete", label: "Удалить", action: "interaction:commit", data: { a: "pldelete", id: pid } }
                 ]});
