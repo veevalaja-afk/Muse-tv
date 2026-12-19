@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.11.1";
+    var VERSION = "0.11.2";
     var BASE = window.location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");
     var SELF = window.location.href.replace(/[?#].*$/, ""); // plugin.html (или тестовая копия)
     /* Оформление как в Android-версии: тёмно-синий фон, карточки #262E42, акцент красный. */
@@ -850,7 +850,8 @@
             if (favUseFolders(fl)) {
                 for (i = 0; i < fl.length; i++) if (fl[i].g === favOpen) {
                     q = channelList("★ " + esc(PL.groups[favOpen]), fl[i].ids, "", fl[i].from);
-                    q.items.unshift({ type: "button", layout: "0,0,7,1", icon: "arrow-back", title: "Все папки избранного", action: "interaction:commit", data: { a: "favopen", g: -1 } });
+                    // В конце списка (первым он перехватывал фокус по ►). Папка закрывается и сама — при уходе на другой пункт меню.
+                    q.items.push({ title: "{ico:arrow-back} Все папки избранного", titleFooter: "", action: "interaction:commit", data: { a: "favopen", g: -1 } });
                     return q;
                 }
                 return favFoldersContent(fl);
@@ -1484,7 +1485,9 @@
         };
         this.handleRequest = function (dataId, data, reply) {
             var parts = String(dataId).split("."), kind = parts[0];
-            if (kind === "list") { lastList = dataId; if (dataId !== "list.fav") favOpen = -1; }
+            if (kind === "list") lastList = dataId;
+            // Ушли в меню на другой пункт — папка избранного закрывается (вернутся — снова список папок).
+            if (dataId !== "list.fav" && /^(list|kbd|pls|settings|about)$/.test(kind)) favOpen = -1;
             // Свой фон у каждого экрана (у панелей MSX его не показывает).
             function callback(r) { if (r && !r.background) r.background = BG; reply(r); }
             /**
