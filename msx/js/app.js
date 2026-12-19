@@ -1463,6 +1463,7 @@
         this.init = function () { };
         this.ready = function () { };
         this.handleEvent = function (data) {
+            if (data && data.event) info("EV " + data.event);
             if (data && data.event === "video:load") onVideoLoad(data.info);
         };
         this.handleData = function (data) {
