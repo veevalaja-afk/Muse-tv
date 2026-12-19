@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.11.4";
+    var VERSION = "0.11.5";
     var BASE = window.location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");
     var SELF = window.location.href.replace(/[?#].*$/, ""); // plugin.html (или тестовая копия)
     /* Оформление как в Android-версии: тёмно-синий фон, карточки #262E42, акцент красный. */
@@ -715,6 +715,16 @@
         }
         if (!start) return;
         if (!/^(video|audio):/.test(start.action)) return act(start.action, start.data); // VLC и т.п.
+        if (fromOver) {
+            // Из меню ▲ нельзя запускать поверх старого плеера: MSX тогда не присылает
+            // «background» при выходе, и канал играет фоном. Закрыть плеер и меню,
+            // затем запустить канал как из обычного меню.
+            keepUntil = new Date().getTime() + 3000; playingCh = -1;
+            act("player:eject");
+            act("back");
+            setTimeout(function () { act("playlist:data", { items: items }); }, 700);
+            return;
+        }
         act("playlist:data", { items: items });
     }
     /** Пункт для плеера из карточки списка: кнопки плеера и ссылка — по свежей программе. */
