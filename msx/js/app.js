@@ -1503,7 +1503,9 @@
             }
             if (data && (data.message === "fg" || data.message === "tact") && overOpen) {
                 overOpen = false;
-                if (playingItems) restartClean(playingItems);
+                keepUntil = new Date().getTime() + 3000; playingCh = -1;
+                act("player:eject");
+                setTimeout(function () { info("DBG back"); act("back"); }, 1000);
                 return;
             }
             if (!d) return;
