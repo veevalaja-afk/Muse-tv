@@ -1481,6 +1481,7 @@
                 act("menu:" + req("over"));
                 return;
             }
+            if (data && data.message) info("DBG " + data.message + " keep=" + (keepUntil - new Date().getTime()) + " over=" + overOpen);
             if (data && data.message === "bgexit") {
                 if (new Date().getTime() < keepUntil) keepUntil = 0; else { playingCh = -1; overOpen = false; act("player:eject"); }
                 return;
