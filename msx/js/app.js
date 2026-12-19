@@ -1,5 +1,5 @@
 /******************************************************************************
- * Muse TV 0.1.3 — IPTV-плеер для Media Station X (interaction plugin).
+ * Muse TV 0.1.4 — IPTV-плеер для Media Station X (interaction plugin).
  * Написан с нуля, чистый ES5 для старых браузеров телевизоров.
  * Чистые функции (парсер M3U, ключи каналов, постраничность, поиск, EPG)
  * экспортируются для node-тестов; браузерная часть включается только в MSX.
@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.1.3";
+    var VERSION = "0.1.4";
     var PAGE_SIZE = 100;
 
     /* ============================ Чистые функции ============================ */
@@ -519,7 +519,7 @@
             action: "content:" + req("listpage:" + (pg.page + 1)) });
         if (!items.length) items.push({ icon: "info", label: "Здесь пока пусто" });
         return {
-            type: "list",
+            type: "list", cache: false, template: { type: "control", layout: "0,0,12,1" },
             headline: esc(title) + " · " + pg.total + (pg.pages > 1 ? " · стр. " + (pg.page + 1) + "/" + pg.pages : "") + " · жёлтая кнопка — меню канала",
             items: items
         };
@@ -528,7 +528,7 @@
     function messagePage(headline, text, retryId) {
         var items = [{ icon: "info", label: esc(text) }];
         if (retryId) items.push({ icon: "refresh", label: "Попробовать ещё раз", action: "content:" + req(retryId) });
-        return { type: "list", headline: esc(headline), items: items };
+        return { type: "list", cache: false, template: { type: "control", layout: "0,0,12,1" }, headline: esc(headline), items: items };
     }
 
     function menuData() {
@@ -564,7 +564,7 @@
             });
         }
         if (!items.length) items.push({ icon: "info", label: "Категорий нет" });
-        return { type: "list", headline: "Категории · жёлтая кнопка — скрыть категорию", items: items };
+        return { type: "list", cache: false, template: { type: "control", layout: "0,0,12,1" }, headline: "Категории · жёлтая кнопка — скрыть категорию", items: items };
     }
 
     function playlistsPage() {
@@ -582,13 +582,13 @@
         }
         items.push({ icon: "add", label: "Добавить по ссылке", action: "content:" + req("kbd.add") });
         items.push({ icon: "vpn-key", label: "Добавить по коду", action: "content:" + req("kbd.code") });
-        return { type: "list", headline: "Плейлисты · жёлтая кнопка — меню плейлиста", items: items };
+        return { type: "list", cache: false, template: { type: "control", layout: "0,0,12,1" }, headline: "Плейлисты · жёлтая кнопка — меню плейлиста", items: items };
     }
 
     function settingsPage() {
         var playerName = S.settings.player === "hls" ? "HLS-плагин (hls.js)" : "Встроенный плеер MSX";
         return {
-            type: "list", headline: "Настройки",
+            type: "list", cache: false, template: { type: "control", layout: "0,0,12,1" }, headline: "Настройки",
             items: [
                 { icon: "play-circle-filled", label: "Плеер", extensionLabel: playerName, action: "content:" + req("setplayer") },
                 { icon: "visibility", label: "Показывать скрытые каналы и категории",
@@ -604,13 +604,13 @@
             return { icon: S.settings.player === val ? "check-circle" : "radio-button-unchecked",
                 label: label, extensionLabel: sub, action: "interaction:commit", data: { a: "setplayer", v: val } };
         }
-        return { type: "list", headline: "Плеер", items: [
+        return { type: "list", cache: false, template: { type: "control", layout: "0,0,12,1" }, headline: "Плеер", items: [
             row("native", "Встроенный плеер MSX", "аппаратный декодер телевизора"),
             row("hls", "HLS-плагин (hls.js)", "если встроенный не открывает потоки провайдера")
         ]};
     }
     function aboutPage() {
-        return { type: "list", headline: "Muse TV " + VERSION, items: [
+        return { type: "list", cache: false, template: { type: "control", layout: "0,0,12,1" }, headline: "Muse TV " + VERSION, items: [
             { icon: "info", label: "IPTV-плеер для Media Station X: плейлисты по ссылке и по коду, категории, поиск, избранное, недавние, программа передач (если есть на сервере)." },
             { icon: "info", label: "OK — смотреть канал. Стрелки ◄ ► в плеере — соседние каналы. Жёлтая кнопка в списке — меню канала: избранное, скрыть, архив." },
             { icon: "info", label: "Избранное привязано к названию канала, а не к ссылке, поэтому не теряется при обновлении плейлиста." }
@@ -730,7 +730,7 @@
             if (epg.next) items.push({ icon: "schedule", label: "Далее: " + fmtTime(epg.next[0]) + " " + esc(epg.next[2]) });
         }
         items.push({ icon: "folder", label: "Категория: " + esc(ch.group) });
-        return { type: "list", headline: esc(ch.name), items: items };
+        return { type: "list", cache: false, template: { type: "control", layout: "0,0,12,1" }, headline: esc(ch.name), items: items };
     }
 
     function addPlaylist(name, url, m3uCopy) {
@@ -905,7 +905,7 @@
     /* ============================ Обработчик MSX ============================ */
     function needChannels(cb, makePage) {
         if (!curPlaylist()) {
-            cb({ type: "list", headline: "Нет плейлиста · добавьте первый", items: [
+            cb({ type: "list", cache: false, template: { type: "control", layout: "0,0,12,1" }, headline: "Нет плейлиста · добавьте первый", items: [
                 { icon: "vpn-key", label: "Добавить плейлист по коду", action: "content:" + req("kbd.code") },
                 { icon: "add", label: "Добавить плейлист по ссылке", action: "content:" + req("kbd.add") }
             ] });
@@ -962,7 +962,7 @@
             }
             if (head === "catmenu") {
                 var cn = decodeURIComponent(parts.slice(1).join(":"));
-                callback({ type: "list", headline: esc(cn), items: [
+                callback({ type: "list", cache: false, template: { type: "control", layout: "0,0,12,1" }, headline: esc(cn), items: [
                     { icon: S.hiddenGroups[cn] ? "visibility" : "visibility-off",
                       label: S.hiddenGroups[cn] ? "Показать категорию" : "Скрыть категорию",
                       action: "interaction:commit", data: { a: "hidecat", name: cn } }
@@ -974,7 +974,7 @@
             if (head === "plmenu") {
                 var pid = parts[1], pl = null, i;
                 for (i = 0; i < S.playlists.length; i++) if (S.playlists[i].id === pid) pl = S.playlists[i];
-                callback({ type: "list", headline: pl ? esc(pl.name) : "Плейлист", items: [
+                callback({ type: "list", cache: false, template: { type: "control", layout: "0,0,12,1" }, headline: pl ? esc(pl.name) : "Плейлист", items: [
                     { icon: "check-circle", label: "Сделать текущим", action: "interaction:commit", data: { a: "plselect", id: pid } },
                     { icon: "edit", label: "Переименовать", action: "content:" + req("kbd.rename:" + pid) },
                     { icon: "refresh", label: "Обновить", action: "interaction:commit", data: { a: "plreload" } },
@@ -986,7 +986,7 @@
             if (head === "setplayer") { callback(playerSettingsPage()); return; }
             if (head === "about") { callback(aboutPage()); return; }
             if (head === "resetconfirm") {
-                callback({ type: "list", headline: "Сбросить всё?", items: [
+                callback({ type: "list", cache: false, template: { type: "control", layout: "0,0,12,1" }, headline: "Сбросить всё?", items: [
                     { icon: "warning", label: "Будут удалены плейлисты, избранное, скрытые каналы и настройки на этом телевизоре." },
                     { icon: "delete", label: "Да, сбросить", action: "interaction:commit", data: { a: "resetall" } },
                     { icon: "arrow-back", label: "Отмена", action: "content:" + req("settings") }
