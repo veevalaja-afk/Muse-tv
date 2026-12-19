@@ -1505,7 +1505,7 @@
                 overOpen = false;
                 keepUntil = new Date().getTime() + 3000; playingCh = -1;
                 act("player:eject");
-                setTimeout(function () { info("DBG back"); act("back"); }, 1000);
+                act("back");
                 return;
             }
             if (!d) return;
