@@ -125,7 +125,7 @@ function IptvVideo() {
         try {
             var l = JSON.parse(localStorage.getItem("perf.video") || "[]");
             l.unshift({ ms: new Date().getTime() - perfT0, x: engine, at: new Date().getTime() });
-            if (l.length > 20) l.length = 20;
+            if (l.length > 50) l.length = 50;
             localStorage.setItem("perf.video", JSON.stringify(l));
         } catch (e) { }
     }

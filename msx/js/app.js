@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.8.0";
+    var VERSION = "0.8.1";
     var BASE = window.location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");
     var SELF = window.location.href.replace(/[?#].*$/, ""); // plugin.html (или тестовая копия)
     /* Оформление как в Android-версии: тёмно-синий фон, карточки #262E42, акцент красный. */
@@ -118,7 +118,7 @@
 
     /* ------------------------------- Замеры ------------------------------- */
     // Время запуска, открытия списков и включения канала — чтобы сравнивать версии
-    // (Настройки → Замеры скорости). Хранятся последние 40 записей.
+    // (Настройки → Замеры скорости). Хранятся последние 100 записей.
     var PAGE_T0 = (window.performance && performance.timing && performance.timing.navigationStart) || new Date().getTime();
     function tnow() { return new Date().getTime(); }
     function kb(n) { return n >= 1024 ? Math.round(n / 1024) + " КБ" : n + " Б"; }
@@ -127,7 +127,7 @@
         add: function (k, ms, x) {
             var l = Store.get("perf", []);
             l.unshift({ k: k, ms: Math.round(ms), x: x || "", at: tnow(), v: VERSION });
-            if (l.length > 40) l.length = 40;
+            if (l.length > 100) l.length = 100;
             Store.set("perf", l);
         }
     };
@@ -957,8 +957,15 @@
         try { v = JSON.parse(localStorage.getItem("perf.video") || "[]"); } catch (x) { }
         for (k = 0; k < v.length; k++) l.push({ k: "video", ms: v[k].ms, x: v[k].x, at: v[k].at, v: v[k].v });
         l.sort(function (a, b) { return b.at - a.at; });
-        for (k = 0; k < l.length && k < 40; k++) {
-            e = l[k]; d = new Date(e.at);
+        // Сверху — последнее значение каждого вида (их иначе вытесняют частые «Открытие списка»), ниже — вся история.
+        var kinds = ["start", "pl", "epg", "play", "video"], seen = {}, top = [];
+        for (k = 0; k < l.length; k++) if (kinds.indexOf(l[k].k) >= 0 && !seen[l[k].k]) { seen[l[k].k] = true; top.push(l[k]); }
+        top.sort(function (a, b) { return kinds.indexOf(a.k) - kinds.indexOf(b.k); });
+        if (top.length) l = top.concat([{ sep: true }], l);
+        for (k = 0; k < l.length && k < 100; k++) {
+            e = l[k];
+            if (e.sep) { items.push({ icon: "history", label: "{col:msx-white-soft}История — свежие сверху{col}", extensionLabel: "", action: "back" }); continue; }
+            d = new Date(e.at);
             items.push({
                 label: "{col:msx-white-soft}" + two(d.getHours()) + ":" + two(d.getMinutes()) + ":" + two(d.getSeconds()) + "{col} " + (PERF_NAMES[e.k] || e.k) + ": {col:msx-white}" + e.ms + " мс{col}",
                 extensionLabel: esc(e.x) + (e.v ? " · " + esc(e.v) : ""),
