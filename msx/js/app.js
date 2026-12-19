@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.7.0";
+    var VERSION = "0.8.0";
     var BASE = window.location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");
     var SELF = window.location.href.replace(/[?#].*$/, ""); // plugin.html (или тестовая копия)
     /* Оформление как в Android-версии: тёмно-синий фон, карточки #262E42, акцент красный. */
@@ -643,18 +643,16 @@
             titleFooter: nn.cur ? "{col:msx-white-soft}" + hm(nn.cur[0]) + "{col} " + oneLine(esc(nn.cur[2]), FOOTER_MAX) : (ch.a > 0 ? "{ico:history} архив " + ch.a + " дн." : ""),
             image: logo || null,
             imageFiller: "fit",
-            playerLabel: num + ". " + esc(ch.n),
-            properties: liveProps(ch, i),
+            // Кнопки плеера (properties) и ссылку на поток в карточку не кладём: они нужны только
+            // при OK, и playFromList строит их сам. Так список в несколько раз меньше.
             // В фокусе — программа канала в колонке справа (как в Android-версии).
             selection: { action: "interaction:commit", data: { a: "sel", i: i } }
         };
-        setPlay(it, ch.u, ch, liveLine(ch));
         if (isExt(ch) && playerMode() !== "ext") it.title += " {ico:msx-white-soft:open-in-new}";
         if (!logo) it.icon = "live-tv";
         if (nn.cur) it.progress = Math.max(0, Math.min(1, (t - nn.cur[0]) / nn.cur[1]));
         if (last) it.focus = true;
         // OK сначала приходит к нам (см. okPress): короткое — смотреть, долгое — избранное.
-        it.play = it.action; it.playData = it.data;
         it.action = "interaction:commit"; it.data = { a: "ok", i: i };
         return it;
     }
@@ -686,17 +684,26 @@
         var items = [], k, src, it, start = null, t0 = tnow();
         for (k = 0; k < shownList.length; k++) {
             src = shownList[k];
-            if (!src.play) continue;
-            it = { title: src.title, playerLabel: src.playerLabel, image: src.image, icon: src.icon, properties: src.properties, action: src.play, data: src.playData };
-            if (src.id === "c" + i) { it.focus = true; start = src; }
+            if (!/^c\d+$/.test(src.id || "")) continue;
+            it = playItem(src);
+            if (src.id === "c" + i) { it.focus = true; start = it; }
             items.push(it);
         }
         if (!start) return;
-        if (!/^(video|audio):/.test(start.play)) return act(start.play, start.playData); // VLC и т.п.
+        if (!/^(video|audio):/.test(start.action)) return act(start.action, start.data); // VLC и т.п.
         var t1 = tnow();
         act("playlist:data", { items: items });
         Perf.add("play", tnow() - t0 , "передано в плеер " + items.length + " шт., " + kb(JSON.stringify(items).length) + ", отправка " + (tnow() - t1) + " мс");
     }
+    /** Пункт для плеера из карточки списка: кнопки плеера и ссылка — по свежей программе. */
+    function playItem(src) {
+        var i = parseInt(src.id.substring(1), 10), ch = PL.channels[i], num = src.title.replace(/\..*$/, "");
+        var it = { title: src.title, playerLabel: num + ". " + esc(ch.n), image: src.image, icon: src.icon, properties: liveProps(ch, i) };
+        return setPlay(it, ch.u, ch, liveLine(ch));
+    }
+    /** Программа пришла позже списка — обновить колонку справа у выбранного канала. */
+    var EPG_WAIT = 2500, lastSel = -1;
+    function epgLate() { if (lastSel >= 0 && PL && PL.channels[lastSel]) sideInfo(lastSel); }
     function channelTitle(i) {
         var ch = PL.channels[i], it = null, k;
         for (k = 0; k < shownList.length; k++) if (shownList[k].id === "c" + i) it = shownList[k];
@@ -1237,6 +1244,7 @@
         var i, ch, on, list, l, p;
         switch (d.a) {
             case "sel":
+                lastSel = d.i;
                 sideInfo(d.i);
                 break;
             case "extch":
@@ -1401,10 +1409,19 @@
                     Perf.add("list", t1 - t0, esc(r.headline) + ": " + (r.items ? r.items.length : 0) + " шт., " + kb(JSON.stringify(r).length));
                 }
             }
-            function withPlaylist(build) {
+            /**
+             * Плейлист загружен — строим экран. Программу передач ждём не дольше epgWait мс
+             * (меню её не ждёт совсем): раньше список ждал её до минуты, если сервер программы медленный.
+             * Опоздавшая программа подставится в колонку справа и при следующем открытии списка.
+             */
+            function withPlaylist(build, epgWait) {
                 loadPlaylist(false, function (err) {
                     loadError = err;
-                    Epg.ensure(function () { callback(build()); });
+                    var fired = false;
+                    function go() { if (!fired) { fired = true; callback(build()); } }
+                    if (!epgWait) { go(); return Epg.ensure(epgLate); }
+                    setTimeout(go, epgWait);
+                    Epg.ensure(function () { if (fired) epgLate(); else go(); });
                 });
             }
             try {
@@ -1420,7 +1437,7 @@
                     case "menu":
                         return withPlaylist(menu);
                     case "list":
-                        return withPlaylist(function () { return listContent(parts.slice(1).join(".")); });
+                        return withPlaylist(function () { return listContent(parts.slice(1).join(".")); }, EPG_WAIT);
                     case "epg":
                         return loadPlaylist(false, function (err) {
                             loadError = err;
