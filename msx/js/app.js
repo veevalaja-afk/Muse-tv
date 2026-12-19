@@ -631,7 +631,7 @@
             "iptv:live": "1",
             "control:type": "extended",
             // «Назад» из плеера — остановить видео. На месте «скорости» (рядом с ⏏) — «Скрыть канал»; список каналов — стрелкой ▲. ⏏ в MSX не настраивается.
-            "trigger:background": "interaction:commit:message:bgexit", "trigger:back": "interaction:commit:message:vback",
+            "trigger:background": "interaction:commit:message:bgexit", "trigger:back": "interaction:commit:message:vback", "trigger:inactive": "interaction:commit:message:tin", "trigger:active": "interaction:commit:message:tact",
             // Видеоплагину: что сейчас на экране — только видео (fg) или панель плеера MSX (pl). Нужно для кнопок пульта.
             "trigger:foreground": "player:commit:message:fg", "trigger:player": "player:commit:message:pl",
             "button:speed:display": "true", "button:speed:icon": "visibility-off", "button:speed:action": "interaction:commit:message:hide." + i,
@@ -941,7 +941,7 @@
             "iptv:ch": String(i),
             "control:type": "extended",
             // «Назад» из плеера — остановить видео. На месте «скорости» (рядом с ⏏) — «Скрыть канал»; список каналов — стрелкой ▲. ⏏ в MSX не настраивается.
-            "trigger:background": "interaction:commit:message:bgexit", "trigger:back": "interaction:commit:message:vback",
+            "trigger:background": "interaction:commit:message:bgexit", "trigger:back": "interaction:commit:message:vback", "trigger:inactive": "interaction:commit:message:tin", "trigger:active": "interaction:commit:message:tact",
             // Видеоплагину: что сейчас на экране — только видео (fg) или панель плеера MSX (pl). Нужно для кнопок пульта.
             "trigger:foreground": "player:commit:message:fg", "trigger:player": "player:commit:message:pl",
             "button:speed:display": "true", "button:speed:icon": "visibility-off", "button:speed:action": "interaction:commit:message:hide." + i,
