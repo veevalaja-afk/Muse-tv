@@ -8,10 +8,18 @@
         html, body { margin: 0; padding: 0; background: #000; width: 100%; height: 100%; overflow: hidden; }
         video { width: 100%; height: 100%; }
     </style>
-    <!-- hls.js 1.7.4 лежит рядом в js/lib; tvx-plugin грузится с сайта автора MSX, как в существующем приложении. -->
-    <script type="text/javascript" src="//msx.benzac.de/js/tvx-plugin.min.js"></script>
-    <script type="text/javascript" src="js/lib/hls-1.7.4.min.js"></script>
-    <script type="text/javascript" src="js/video.js?v=0.1.9"></script>
+    <!-- tvx-plugin лежит локально (js/lib); если не загрузился — синхронный фолбэк на CDN
+         автора MSX через document.write во время парсинга, чтобы TVX-глобалы появились
+         до video.js (см. подробный комментарий в plugin.html).
+         hls.js здесь НЕ подключается: video.js грузит его лениво и только если нативный
+         HLS недоступен/не сработал. -->
+    <script type="text/javascript" src="js/lib/tvx-plugin.min.js?v=0.0.79"></script>
+    <script type="text/javascript">
+        if (typeof TVXPluginTools === "undefined") {
+            document.write('<script type="text/javascript" src="//msx.benzac.de/js/tvx-plugin.min.js"><\/script>');
+        }
+    </script>
+    <script type="text/javascript" src="js/video.js?v=0.2.0"></script>
 </head>
 <body>
     <video id="v" autoplay></video>

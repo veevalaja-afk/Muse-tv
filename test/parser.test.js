@@ -67,6 +67,139 @@ console.log("deriveCode: " + (Date.now() - t1) + " мс, id=" + d.id);
 assert.strictEqual(d.id.length, 32);
 assert.strictEqual(d.key.length, 16);
 
+// --- Новое в 0.2.0: парсер, ключи, поиск ---
+const skipped = [];
+
+// Имя канала с запятой (и запятая внутри значения атрибута)
+const commaP = app.parseM3u([
+    "#EXTM3U",
+    '#EXTINF:-1 group-title="Новости, мир",Первый, главный',
+    "http://x/c1.m3u8",
+    "#EXTINF:-1,Второй, HD",
+    "http://x/c2.m3u8"
+].join("\n"));
+assert.strictEqual(commaP.channels.length, 2);
+assert.strictEqual(commaP.channels[0].name, "Первый, главный", "имя с запятой целиком");
+assert.strictEqual(commaP.channels[0].group, "Новости, мир", "запятая в атрибуте не режет имя");
+assert.strictEqual(commaP.channels[1].name, "Второй, HD");
+
+// Атрибуты в одинарных кавычках
+const sqP = app.parseM3u([
+    "#EXTM3U",
+    "#EXTINF:-1 tvg-id='7' tvg-logo='http://x/logo7.png' group-title='Спорт',Футбол",
+    "http://x/sq.m3u8"
+].join("\n"));
+assert.strictEqual(sqP.channels[0].tvgId, "7", "tvg-id в одинарных кавычках");
+assert.strictEqual(sqP.channels[0].logo, "http://x/logo7.png", "tvg-logo в одинарных кавычках");
+assert.strictEqual(sqP.channels[0].group, "Спорт", "group-title в одинарных кавычках");
+
+// #EXTVLCOPT: user-agent и referrer привязаны к своему каналу
+const vlcP = app.parseM3u([
+    "#EXTM3U",
+    "#EXTINF:-1,Канал с заголовками",
+    "#EXTVLCOPT:http-user-agent=Mozilla/5.0 (Test)",
+    "#EXTVLCOPT:http-referrer=http://ref.example/",
+    "http://x/v1.m3u8",
+    "#EXTINF:-1,Обычный",
+    "http://x/v2.m3u8"
+].join("\n"));
+function chanUa(c) {
+    return c.userAgent || c.ua || c.httpUserAgent ||
+        (c.headers && (c.headers["User-Agent"] || c.headers["user-agent"])) || "";
+}
+function chanRef(c) {
+    return c.referrer || c.referer || c.httpReferrer || c.httpReferer ||
+        (c.headers && (c.headers.Referer || c.headers.referer)) || "";
+}
+assert.strictEqual(chanUa(vlcP.channels[0]), "Mozilla/5.0 (Test)", "#EXTVLCOPT http-user-agent");
+assert.strictEqual(chanRef(vlcP.channels[0]), "http://ref.example/", "#EXTVLCOPT http-referrer");
+assert.strictEqual(chanUa(vlcP.channels[1]), "", "user-agent не протекает на следующий канал");
+assert.strictEqual(chanRef(vlcP.channels[1]), "", "referrer не протекает на следующий канал");
+
+// Дубли ключей HD/SD: ключи разные, первый сохраняет базовый
+const dupText = [
+    "#EXTM3U",
+    '#EXTINF:-1 tvg-id="1",Первый HD',
+    "http://x/hd.m3u8",
+    '#EXTINF:-1 tvg-id="1",Первый SD',
+    "http://x/sd.m3u8",
+    '#EXTINF:-1 tvg-id="1",Первый',
+    "http://x/plain.m3u8"
+].join("\n");
+const dupP = app.parseM3u(dupText);
+const dupKeys = dupP.channels.map(c => c.key);
+assert.strictEqual(new Set(dupKeys).size, 3, "у дублей HD/SD разные ключи: " + dupKeys.join(", "));
+assert.strictEqual(dupKeys[0], app.channelKey(dupP.channels[0]),
+    "первый канал сохраняет базовый ключ (избранное не ломается)");
+// Ключи дублей стабильны между разборами одного плейлиста
+assert.deepStrictEqual(app.parseM3u(dupText).channels.map(c => c.key), dupKeys,
+    "ключи дублей детерминированы");
+
+// Поиск с транслитерацией: pervy находит «Первый», кириллица по-прежнему работает
+const searchP = app.parseM3u([
+    "#EXTM3U",
+    "#EXTINF:-1,Первый",
+    "http://x/s1.m3u8",
+    "#EXTINF:-1,Футбол",
+    "http://x/s2.m3u8",
+    "#EXTINF:-1,Новости 24",
+    "http://x/s3.m3u8"
+].join("\n"));
+assert.deepStrictEqual(app.searchChannels(searchP.channels, "pervy"), [0],
+    "транслит-поиск pervy -> Первый");
+assert.deepStrictEqual(app.searchChannels(searchP.channels, "PERVY"), [0],
+    "транслит-поиск не зависит от регистра");
+assert.deepStrictEqual(app.searchChannels(searchP.channels, "первый"), [0],
+    "обычный поиск по кириллице не сломан");
+
+// sanitizeSettings / sanitizePlaylists — только если экспортированы
+if (typeof app.sanitizeSettings === "function") {
+    [null, undefined, "мусор", 42, []].forEach(bad => {
+        const s = app.sanitizeSettings(bad);
+        assert.ok(s && typeof s === "object" && !Array.isArray(s),
+            "sanitizeSettings(" + JSON.stringify(bad) + ") даёт объект настроек");
+    });
+    const good = app.sanitizeSettings({ player: "hls", showHidden: true });
+    if ("player" in good) assert.strictEqual(good.player, "hls", "валидный player сохранён");
+    if ("showHidden" in good) assert.strictEqual(good.showHidden, true, "валидный showHidden сохранён");
+    const fixed = app.sanitizeSettings({ player: "bogus-value", showHidden: "да" });
+    if ("player" in fixed) {
+        assert.strictEqual(typeof fixed.player, "string");
+        assert.notStrictEqual(fixed.player, "bogus-value", "невалидный player заменён допустимым");
+    }
+    if ("showHidden" in fixed) {
+        assert.strictEqual(typeof fixed.showHidden, "boolean", "showHidden приведён к boolean");
+    }
+} else {
+    skipped.push("sanitizeSettings не экспортирована из app.js");
+    console.log("ПРОПУЩЕНО: app.sanitizeSettings не экспортирована");
+}
+
+if (typeof app.sanitizePlaylists === "function") {
+    [null, undefined, "мусор", 42, {}].forEach(bad => {
+        assert.ok(Array.isArray(app.sanitizePlaylists(bad)),
+            "sanitizePlaylists(" + JSON.stringify(bad) + ") даёт массив");
+    });
+    const cleaned = app.sanitizePlaylists([
+        { id: "a", name: "Мой", url: "http://x/list.m3u" },
+        null, 42, "строка",
+        { name: 123, url: 456 }
+    ]);
+    assert.ok(Array.isArray(cleaned));
+    assert.ok(cleaned.every(pl => pl && typeof pl === "object"),
+        "в очищенном списке только объекты");
+    assert.ok(cleaned.some(pl => pl.url === "http://x/list.m3u"),
+        "валидный плейлист сохранён");
+    cleaned.forEach(pl => {
+        if ("name" in pl) assert.strictEqual(typeof pl.name, "string", "name — строка");
+        if ("url" in pl) assert.strictEqual(typeof pl.url, "string", "url — строка");
+    });
+} else {
+    skipped.push("sanitizePlaylists не экспортирована из app.js");
+    console.log("ПРОПУЩЕНО: app.sanitizePlaylists не экспортирована");
+}
+if (skipped.length) console.log("Пропущено проверок: " + skipped.join("; "));
+
 // --- Реальный плейлист «Эфирные», если передан путь ---
 if (process.argv[2]) {
     const text = fs.readFileSync(process.argv[2], "utf8");

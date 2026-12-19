@@ -1,5 +1,5 @@
 /******************************************************************************
- * Muse TV 0.1.9 — IPTV-плеер для Media Station X (interaction plugin).
+ * Muse TV 0.2.0 — IPTV-плеер для Media Station X (interaction plugin).
  * Написан с нуля, чистый ES5 для старых браузеров телевизоров.
  * Чистые функции (парсер M3U, ключи каналов, постраничность, поиск, EPG)
  * экспортируются для node-тестов; браузерная часть включается только в MSX.
@@ -7,19 +7,82 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.1.9";
+    var VERSION = "0.2.0";
     var PAGE_SIZE = 100;
+    var PLAYLIST_TTL_MS = 30 * 60 * 1000; // свежий кэш плейлиста не качаем заново
+    var EPG_REFRESH_MS = 30 * 60 * 1000;
 
     /* ============================ Чистые функции ============================ */
 
     function trim(s) { return String(s == null ? "" : s).replace(/^\s+|\s+$/g, ""); }
+    function isObj(v) { return !!v && typeof v === "object" && Object.prototype.toString.call(v) !== "[object Array]"; }
+    function hasOwn(o, k) { return !!o && Object.prototype.hasOwnProperty.call(o, k); }
+    /** Словарь без прототипа: ключи вида "__proto__"/"constructor" из плейлиста
+        или localStorage не ломают карты и не подменяют значения. */
+    function dict() { return Object.create(null); }
 
-    /** Нормализация названия для поиска и сопоставления с EPG. */
+    /** Нормализация названия для поиска и сопоставления с EPG.
+        ВНИМАНИЕ: ключи EPG index.json построены именно этим normName —
+        менять его нельзя, транслитерация для поиска живёт отдельно (searchKey). */
     function normName(s) {
         return String(s == null ? "" : s).toLowerCase()
             .replace(/ё/g, "е")
             .replace(/\b(fhd|uhd|hd|sd|hevc|h\.?265|4k)\b/g, " ")
             .replace(/[^a-zа-я0-9+]+/g, "");
+    }
+
+    var TRANSLIT = {
+        "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
+        "ж": "zh", "з": "z", "и": "i", "й": "j", "к": "k", "л": "l", "м": "m",
+        "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+        "ф": "f", "х": "h", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "shch",
+        "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya"
+    };
+    /** Кириллица -> латиница (вход уже нормализован normName). */
+    function translit(s) {
+        var out = "", i, ch;
+        s = String(s == null ? "" : s);
+        for (i = 0; i < s.length; i++) {
+            ch = s.charAt(i);
+            out += hasOwn(TRANSLIT, ch) ? TRANSLIT[ch] : ch;
+        }
+        return out;
+    }
+    var TRANSLIT_REV_MULTI = [
+        ["shch", "щ"], ["zh", "ж"], ["kh", "х"], ["ts", "ц"], ["ch", "ч"],
+        ["sh", "ш"], ["yu", "ю"], ["ya", "я"], ["yo", "е"], ["ye", "е"]
+    ];
+    var TRANSLIT_REV = {
+        a: "а", b: "б", v: "в", w: "в", g: "г", d: "д", e: "е", z: "з",
+        i: "и", j: "й", k: "к", q: "к", l: "л", m: "м", n: "н", o: "о",
+        p: "п", r: "р", s: "с", t: "т", u: "у", f: "ф", h: "х", c: "к",
+        y: "ы", x: "кс"
+    };
+    /** Латиница -> кириллица, жадно по диграфам (shch раньше sh). */
+    function translitReverse(s) {
+        var out = "", i = 0, j, matched, ch;
+        s = String(s == null ? "" : s);
+        while (i < s.length) {
+            matched = false;
+            for (j = 0; j < TRANSLIT_REV_MULTI.length; j++) {
+                if (s.substr(i, TRANSLIT_REV_MULTI[j][0].length) === TRANSLIT_REV_MULTI[j][0]) {
+                    out += TRANSLIT_REV_MULTI[j][1];
+                    i += TRANSLIT_REV_MULTI[j][0].length;
+                    matched = true;
+                    break;
+                }
+            }
+            if (matched) continue;
+            ch = s.charAt(i);
+            out += hasOwn(TRANSLIT_REV, ch) ? TRANSLIT_REV[ch] : ch;
+            i++;
+        }
+        return out;
+    }
+    /** Поисковый ключ канала: обе формы названия. Предрасчитывается при парсинге. */
+    function searchKey(name) {
+        var n = normName(name);
+        return n + " " + translit(n);
     }
 
     /** Стабильный ключ канала: tvg-id + название. НЕ зависит от URL потока,
@@ -28,37 +91,95 @@
         return (ch.tvgId ? ch.tvgId + "|" : "") + normName(ch.name);
     }
 
+    /** Уникальные ключи: первый канал с базовым ключом сохраняет его как есть
+        (обратная совместимость избранного), дубли HD/SD и одинаковые
+        tvg-id+имя получают различитель #2, #3 по порядку появления. */
+    function assignChannelKeys(channels) {
+        var seen = dict(), counts = dict(), i, base, n, cand;
+        for (i = 0; i < channels.length; i++) {
+            base = channelKey(channels[i]);
+            n = (counts[base] || 0) + 1;
+            cand = n === 1 ? base : base + "#" + n;
+            while (hasOwn(seen, cand)) { n++; cand = base + "#" + n; }
+            counts[base] = n;
+            seen[cand] = true;
+            channels[i].key = cand;
+        }
+        return channels;
+    }
+
     function parseAttrs(s) {
-        var re = /([A-Za-z0-9_-]+)\s*=\s*"([^"]*)"/g, m, out = {};
-        while ((m = re.exec(s)) !== null) out[m[1].toLowerCase()] = trim(m[2]);
+        var re = /([A-Za-z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g, m, out = dict();
+        while ((m = re.exec(s)) !== null) out[m[1].toLowerCase()] = trim(m[2] != null ? m[2] : m[3]);
         return out;
+    }
+
+    /** Первая запятая вне кавычек: в атрибутах запятые обычны
+        (group-title="Новости, спорт"), имя канала начинается после неё. */
+    function extinfComma(line) {
+        var i, ch, inD = false, inS = false, prev;
+        for (i = 0; i < line.length; i++) {
+            ch = line.charAt(i);
+            if (ch === "\\" && (inD || inS)) { i++; continue; }
+            // Кавычка открывает значение только после "=" (апостроф в Don't не считается).
+            prev = line.substring(0, i).replace(/\s+$/, "").slice(-1);
+            if (ch === '"' && !inS && (inD || prev === "=")) inD = !inD;
+            else if (ch === "'" && !inD && (inS || prev === "=")) inS = !inS;
+            else if (ch === "," && !inD && !inS) return i;
+        }
+        return -1;
     }
 
     /**
      * Разбор M3U. Возвращает {name, channels:[{name,url,group,logo,tvgId,
-     * catchup,catchupDays,catchupSource}]}. Поддерживаются group-title,
-     * tvg-logo, tvg-id, #EXTGRP, catchup-атрибуты, #PLAYLIST (название).
+     * catchup,catchupDays,catchupSource,userAgent,referrer,key,norm,searchKey}]}.
+     * Поддерживаются group-title, tvg-logo, tvg-id, #EXTGRP, catchup-атрибуты,
+     * #PLAYLIST (название), #EXTVLCOPT http-user-agent/http-referrer,
+     * атрибуты в одинарных и двойных кавычках.
      * Один проход, без квадратичных циклов: 5000 каналов разбираются быстро.
      */
     function parseM3u(text) {
         var lines = String(text || "").split(/\r?\n/), i, line, pending = null,
-            group = "", name = "", channels = [];
+            group = "", name = "", channels = [], vlc = { userAgent: "", referrer: "" };
+        function setOpt(key, val) {
+            val = trim(String(val || "").replace(/^["']|["']$/g, ""));
+            if (!val) return;
+            if (key === "http-user-agent" || key === "user-agent") {
+                if (pending) pending.userAgent = val; else vlc.userAgent = val;
+            } else if (key === "http-referrer" || key === "http-referer" || key === "referrer" || key === "referer") {
+                if (pending) pending.referrer = val; else vlc.referrer = val;
+            }
+        }
         for (i = 0; i < lines.length; i++) {
             line = trim(lines[i]);
             if (!line) continue;
             if (line.indexOf("#EXTINF") === 0) {
-                var comma = line.lastIndexOf(",");
+                var comma = extinfComma(line);
                 var attrs = parseAttrs(comma >= 0 ? line.substring(0, comma) : line);
+                var chName = comma >= 0 ? trim(line.substring(comma + 1)) : "Без названия";
                 pending = {
-                    name: comma >= 0 ? trim(line.substring(comma + 1)) : "Без названия",
+                    name: chName || "Без названия",
                     group: attrs["group-title"] || group || "Без категории",
                     logo: attrs["tvg-logo"] || "",
                     tvgId: attrs["tvg-id"] || "",
                     catchup: attrs["catchup"] || "",
-                    catchupDays: parseInt(attrs["catchup-days"], 10) || 0,
+                    catchupDays: parseFloat(attrs["catchup-days"]) || 0,
                     catchupSource: attrs["catchup-source"] || "",
+                    userAgent: attrs["http-user-agent"] || vlc.userAgent || "",
+                    referrer: attrs["http-referrer"] || attrs["http-referer"] || vlc.referrer || "",
+                    norm: normName(chName),
+                    searchKey: searchKey(chName),
                     url: ""
                 };
+                vlc = { userAgent: "", referrer: "" };
+            } else if (line.indexOf("#EXTVLCOPT:") === 0) {
+                var rest = line.substring(11), eq = rest.indexOf("=");
+                if (eq > 0) setOpt(trim(rest.substring(0, eq)).toLowerCase(), rest.substring(eq + 1));
+            } else if (line.indexOf("#EXTHTTP:") === 0) {
+                try {
+                    var hdrs = JSON.parse(line.substring(9)), hk;
+                    for (hk in hdrs) if (hasOwn(hdrs, hk)) setOpt(String(hk).toLowerCase(), hdrs[hk]);
+                } catch (e) { /* битый EXTHTTP просто пропускаем */ }
             } else if (line.indexOf("#EXTGRP:") === 0) {
                 group = trim(line.substring(8));
                 if (pending && (!pending.group || pending.group === "Без категории")) pending.group = group;
@@ -68,20 +189,21 @@
                 continue; // служебные строки пропускаем
             } else if (pending) {
                 pending.url = line;
-                pending.key = channelKey(pending);
                 channels.push(pending);
                 pending = null;
+                vlc = { userAgent: "", referrer: "" };
             }
         }
+        assignChannelKeys(channels);
         return { name: name, channels: channels };
     }
 
     /** Категории в порядке появления: [{name, count, indices}]. */
     function groupChannels(channels) {
-        var order = [], byName = {}, i, g;
+        var order = [], byName = dict(), i, g;
         for (i = 0; i < channels.length; i++) {
             g = channels[i].group || "Без категории";
-            if (!byName[g]) { byName[g] = { name: g, count: 0, indices: [] }; order.push(byName[g]); }
+            if (!hasOwn(byName, g)) { byName[g] = { name: g, count: 0, indices: [] }; order.push(byName[g]); }
             byName[g].count++;
             byName[g].indices.push(i);
         }
@@ -96,12 +218,17 @@
         return { items: list.slice(page * size, page * size + size), page: page, pages: pages, total: list.length };
     }
 
-    /** Поиск по подстроке нормализованного названия. Возвращает индексы каналов. */
+    /** Поиск по подстроке, с транслитерацией в обе стороны:
+        "pervy" находит «Первый», "новости" находит "Novosti".
+        Использует предрасчитанный searchKey канала. Возвращает индексы. */
     function searchChannels(channels, query) {
-        var q = normName(query), out = [], i;
+        var q = normName(query), out = [], i, key, qLat, qCyr;
         if (!q) return out;
+        qLat = translit(q);
+        qCyr = translitReverse(q);
         for (i = 0; i < channels.length; i++) {
-            if (normName(channels[i].name).indexOf(q) >= 0) out.push(i);
+            key = channels[i].searchKey || searchKey(channels[i].name);
+            if (key.indexOf(q) >= 0 || (qLat && key.indexOf(qLat) >= 0) || (qCyr && key.indexOf(qCyr) >= 0)) out.push(i);
         }
         return out;
     }
@@ -134,11 +261,97 @@
         return ch.url + sep + "utc=" + startUtcSec + "&lutc=" + Math.floor(Date.now() / 1000);
     }
 
+    /* ---------- Валидация данных из localStorage и EPG ---------- */
+
+    function sanitizeSettings(raw) {
+        var out = { player: "native", showHidden: false };
+        if (isObj(raw)) {
+            if (raw.player === "hls" || raw.player === "native") out.player = raw.player;
+            out.showHidden = raw.showHidden === true;
+        }
+        return out;
+    }
+    function sanitizePlaylists(raw) {
+        var out = [], seen = dict(), i, p, id;
+        if (Object.prototype.toString.call(raw) !== "[object Array]") return out;
+        for (i = 0; i < raw.length; i++) {
+            p = raw[i];
+            if (!isObj(p) || typeof p.id !== "string" || !trim(p.id)) continue;
+            id = trim(p.id);
+            if (hasOwn(seen, id)) continue;
+            seen[id] = true;
+            var item = {
+                id: id,
+                name: (typeof p.name === "string" && trim(p.name)) ? p.name : "Плейлист",
+                url: typeof p.url === "string" ? trim(p.url) : ""
+            };
+            if (typeof p.codeId === "string" && p.codeId) item.codeId = p.codeId;
+            out.push(item);
+        }
+        return out;
+    }
+    /** Список строк без дублей (избранное/недавние из localStorage). */
+    function sanitizeStringList(raw) {
+        var out = [], seen = dict(), i;
+        if (Object.prototype.toString.call(raw) !== "[object Array]") return out;
+        for (i = 0; i < raw.length; i++) {
+            if (typeof raw[i] === "string" && !hasOwn(seen, raw[i])) { // "" — валидный ключ канала без tvg-id и норм. имени
+                seen[raw[i]] = true;
+                out.push(raw[i]);
+            }
+        }
+        return out;
+    }
+    /** Карта флагов ключ->true без прототипа (скрытые каналы/категории). */
+    function sanitizeFlagMap(raw) {
+        var out = dict(), k;
+        if (isObj(raw)) {
+            for (k in raw) if (hasOwn(raw, k) && raw[k]) out[k] = true;
+        }
+        return out;
+    }
+    /** Форма EPG index.json: {n:{нормНазвание:id}, i:{tvgId:id}}, id — строка/число (0 валиден). */
+    function validEpgIndex(d) {
+        var maps = ["n", "i"], mi, k, any = false;
+        if (!isObj(d)) return false;
+        for (mi = 0; mi < maps.length; mi++) {
+            if (d[maps[mi]] == null) continue;
+            if (!isObj(d[maps[mi]])) return false;
+            for (k in d[maps[mi]]) {
+                if (!hasOwn(d[maps[mi]], k)) continue;
+                if (typeof d[maps[mi]][k] !== "string" && typeof d[maps[mi]][k] !== "number") return false;
+                any = true;
+            }
+        }
+        return any;
+    }
+    /** Форма EPG now.json: {d:{id:[[стартМин,длитМин,название],...]}}. */
+    function validEpgNow(d) {
+        var k, i, list, e, any = false;
+        if (!isObj(d) || !isObj(d.d)) return false;
+        for (k in d.d) {
+            if (!hasOwn(d.d, k)) continue;
+            list = d.d[k];
+            if (Object.prototype.toString.call(list) !== "[object Array]") return false;
+            any = true;
+            for (i = 0; i < list.length; i++) {
+                e = list[i];
+                if (Object.prototype.toString.call(e) !== "[object Array]" || e.length < 3 ||
+                    typeof e[0] !== "number" || typeof e[1] !== "number" || e[2] == null) return false;
+            }
+        }
+        return any;
+    }
+
     var Pure = {
-        VERSION: VERSION, PAGE_SIZE: PAGE_SIZE, trim: trim, normName: normName,
-        channelKey: channelKey, parseM3u: parseM3u, groupChannels: groupChannels,
+        VERSION: VERSION, PAGE_SIZE: PAGE_SIZE, PLAYLIST_TTL_MS: PLAYLIST_TTL_MS,
+        trim: trim, normName: normName, translit: translit, translitReverse: translitReverse,
+        searchKey: searchKey, channelKey: channelKey, assignChannelKeys: assignChannelKeys,
+        parseM3u: parseM3u, groupChannels: groupChannels,
         paginate: paginate, searchChannels: searchChannels, nowNext: nowNext,
-        archiveUrl: archiveUrl
+        archiveUrl: archiveUrl, sanitizeSettings: sanitizeSettings,
+        sanitizePlaylists: sanitizePlaylists, sanitizeStringList: sanitizeStringList,
+        sanitizeFlagMap: sanitizeFlagMap, validEpgIndex: validEpgIndex, validEpgNow: validEpgNow
     };
     if (typeof module !== "undefined" && module.exports) module.exports = Pure;
 
@@ -164,39 +377,44 @@
 
     function rotr(x, n) { return (x >>> n) | (x << (32 - n)); }
 
-    /** SHA-256 от массива байтов; st0/pre — для HMAC (уже обработан блок ключа). */
-    function sha256(bytes, st0, pre) {
-        var st = (st0 || SHA_IV).slice(), w = new Array(64), i, j, p;
-        var n = bytes.length, total = n + (pre || 0);
-        var len = ((n + 9 + 63) >> 6) << 6;
-        for (p = 0; p < len; p += 64) {
-            for (i = 0; i < 16; i++) {
-                var v = 0;
-                for (j = 0; j < 4; j++) {
-                    var k = p + i * 4 + j;
-                    v = (v << 8) | (k < n ? bytes[k] : (k === n ? 0x80 : 0));
-                }
-                w[i] = v;
-            }
-            if (p + 64 === len) { w[14] = Math.floor(total / 0x20000000); w[15] = (total * 8) | 0; }
-            for (i = 16; i < 64; i++) {
-                var s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
-                var s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
-                w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
-            }
-            var a = st[0], b = st[1], c = st[2], d = st[3], e = st[4], f = st[5], g = st[6], h = st[7];
-            for (i = 0; i < 64; i++) {
-                var S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
-                var ch = (e & f) ^ (~e & g);
-                var t1 = (h + S1 + ch + SHA_K[i] + w[i]) | 0;
-                var S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
-                var maj = (a & b) ^ (a & c) ^ (b & c);
-                var t2 = (S0 + maj) | 0;
-                h = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
-            }
-            st[0] = (st[0] + a) | 0; st[1] = (st[1] + b) | 0; st[2] = (st[2] + c) | 0; st[3] = (st[3] + d) | 0;
-            st[4] = (st[4] + e) | 0; st[5] = (st[5] + f) | 0; st[6] = (st[6] + g) | 0; st[7] = (st[7] + h) | 0;
+    /** Один 64-байтный блок SHA-256: состояние st обновляется на месте. */
+    function shaCompress(st, block, off) {
+        var w = new Array(64), i;
+        for (i = 0; i < 16; i++) {
+            w[i] = (block[off + i * 4] << 24) | (block[off + i * 4 + 1] << 16) |
+                   (block[off + i * 4 + 2] << 8) | block[off + i * 4 + 3];
         }
+        for (i = 16; i < 64; i++) {
+            var s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+            var s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+            w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+        }
+        var a = st[0], b = st[1], c = st[2], d = st[3], e = st[4], f = st[5], g = st[6], h = st[7];
+        for (i = 0; i < 64; i++) {
+            var S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+            var ch = (e & f) ^ (~e & g);
+            var t1 = (h + S1 + ch + SHA_K[i] + w[i]) | 0;
+            var S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+            var maj = (a & b) ^ (a & c) ^ (b & c);
+            var t2 = (S0 + maj) | 0;
+            h = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+        }
+        st[0] = (st[0] + a) | 0; st[1] = (st[1] + b) | 0; st[2] = (st[2] + c) | 0; st[3] = (st[3] + d) | 0;
+        st[4] = (st[4] + e) | 0; st[5] = (st[5] + f) | 0; st[6] = (st[6] + g) | 0; st[7] = (st[7] + h) | 0;
+    }
+
+    /** SHA-256 от массива байтов; st0/pre — продолжение после уже обработанных
+        pre байт (для предрасчитанных HMAC-состояний: блок ключа обработан). */
+    function sha256(bytes, st0, pre) {
+        var st = (st0 || SHA_IV).slice(), total = bytes.length + (pre || 0), p;
+        var data = bytes.slice(), hi, lo, i;
+        data.push(0x80);
+        while (((pre || 0) + data.length) % 64 !== 56) data.push(0);
+        hi = Math.floor(total / 0x20000000);
+        lo = (total * 8) >>> 0;
+        for (i = 3; i >= 0; i--) data.push((hi >>> (i * 8)) & 255);
+        for (i = 3; i >= 0; i--) data.push((lo >>> (i * 8)) & 255);
+        for (p = 0; p < data.length; p += 64) shaCompress(st, data, p);
         return st;
     }
     function wordsToBytes(st) {
@@ -211,19 +429,31 @@
         for (i = 0; i < u.length; i++) out.push(u.charCodeAt(i));
         return out;
     }
-    function hmacSha256(key, msg) {
+    /** Предрасчёт HMAC: состояния SHA-256 после ipad/opad блоков ключа.
+        В PBKDF2 ключ один на все 20000 итераций — считаем состояния один раз,
+        каждая итерация вместо 4 блоков сжатия делает 2. Результат бит-в-бит тот же. */
+    function hmacStates(key) {
         var k = key.length > 64 ? wordsToBytes(sha256(key)) : key.slice(), i, ip = [], op = [];
         while (k.length < 64) k.push(0);
         for (i = 0; i < 64; i++) { ip.push(k[i] ^ 0x36); op.push(k[i] ^ 0x5c); }
-        // Состояния после блока ключа считаем один раз на вызов; для PBKDF2 ниже — своя оптимизация.
-        var inner = sha256(ip.concat(msg));
-        return sha256(op.concat(wordsToBytes(inner)));
+        var inner = SHA_IV.slice(), outer = SHA_IV.slice();
+        shaCompress(inner, ip, 0);
+        shaCompress(outer, op, 0);
+        return { inner: inner, outer: outer };
+    }
+    function hmacWithStates(states, msg) {
+        var inner = sha256(msg, states.inner, 64);
+        return sha256(wordsToBytes(inner), states.outer, 64);
+    }
+    function hmacSha256(key, msg) {
+        return hmacWithStates(hmacStates(key), msg);
     }
     /** PBKDF2-HMAC-SHA256, один блок (32 байта) — этого достаточно формату. */
     function pbkdf2(passBytes, saltBytes, iter) {
-        var u = wordsToBytes(hmacSha256(passBytes, saltBytes.concat([0, 0, 0, 1]))), t = u.slice(), i, j;
+        var states = hmacStates(passBytes);
+        var u = wordsToBytes(hmacWithStates(states, saltBytes.concat([0, 0, 0, 1]))), t = u.slice(), i, j;
         for (i = 1; i < iter; i++) {
-            u = wordsToBytes(hmacSha256(passBytes, u));
+            u = wordsToBytes(hmacWithStates(states, u));
             for (j = 0; j < 32; j++) t[j] ^= u[j];
         }
         return t;
@@ -289,30 +519,51 @@
 
     /* ============================ Состояние ============================ */
     var S = {
-        playlists: Store.get("playlists", []),
+        playlists: sanitizePlaylists(Store.get("playlists", [])),
         curId: Store.get("cur", null),
-        settings: Store.get("settings", { player: "native", showHidden: false }),
+        settings: sanitizeSettings(Store.get("settings", null)),
         channels: [],          // каналы текущего плейлиста
         groups: [],
-        byKey: {},             // ключ -> индекс канала (карта, без линейных поисков)
+        byKey: dict(),         // ключ -> индекс канала (карта, без линейных поисков)
         fav: [],               // ключи избранного по порядку (номер = позиция+1)
-        favSet: {},
-        hidden: {},            // ключ -> true
-        hiddenGroups: {},      // название категории -> true
+        favSet: dict(),
+        hidden: dict(),        // ключ -> true
+        hiddenGroups: dict(),  // название категории -> true
         recent: [],            // ключи недавних, свежие первыми
         loaded: false,
-        loading: false,
+        loadedFor: null,       // id плейлиста, чьи каналы сейчас в S.channels
+        loading: false,        // идёт ли загрузка именно текущего плейлиста
+        loads: dict(),         // id -> {gen, callbacks, force} летящих загрузок
+        loadGen: 0,            // поколение загрузок: ответ устаревшего поколения игнорируется
+        loadTimes: dict(),     // id -> время успешной загрузки (для TTL в памяти)
+        chanVer: 0,            // версия каналов: listCtx с другой версией устарел
         loadError: "",
         epgIndex: null,        // {n:{нормНазвание:id}, i:{tvgId:id}}
         epgNow: null,          // {id:[[старт,длит,название],...]}
-        listCtx: null,         // {title, indices} — текущий открытый список
+        epgLoading: false,
+        epgTimer: null,
+        listCtx: null,         // {title, indices, ver, page, numbered, kind, param}
+        catsPage: 0,
         kb: null               // состояние клавиатуры
     };
+    // curId из хранилища обязан указывать на существующий плейлист.
+    (function () {
+        var i, ok = false;
+        for (i = 0; i < S.playlists.length; i++) if (S.playlists[i].id === S.curId) ok = true;
+        if (!ok) S.curId = S.playlists.length ? S.playlists[0].id : null;
+    })();
 
-    function curPlaylist() {
+    function findPlaylist(id) {
         var i;
-        for (i = 0; i < S.playlists.length; i++) if (S.playlists[i].id === S.curId) return S.playlists[i];
-        return S.playlists.length ? S.playlists[0] : null;
+        for (i = 0; i < S.playlists.length; i++) if (S.playlists[i].id === id) return S.playlists[i];
+        return null;
+    }
+    function curPlaylist() {
+        return findPlaylist(S.curId) || (S.playlists.length ? S.playlists[0] : null);
+    }
+    function isLoadedCur() {
+        var p = curPlaylist();
+        return !!(p && S.loaded && S.loadedFor === p.id);
     }
     function savePlaylists() { Store.set("playlists", S.playlists); }
     function saveSettings() { Store.set("settings", S.settings); }
@@ -323,26 +574,39 @@
         Store.set("hidg." + p.id, S.hiddenGroups);
         Store.set("rec." + p.id, S.recent);
     }
-    function loadUserData() {
-        var p = curPlaylist(), i;
-        S.fav = p ? Store.get("fav." + p.id, []) : [];
-        S.hidden = p ? Store.get("hid." + p.id, {}) : {};
-        S.hiddenGroups = p ? Store.get("hidg." + p.id, {}) : {};
-        S.recent = p ? Store.get("rec." + p.id, []) : [];
-        S.favSet = {};
+    function rebuildFavSet() {
+        var i;
+        S.favSet = dict();
         for (i = 0; i < S.fav.length; i++) S.favSet[S.fav[i]] = i + 1;
+    }
+    function loadUserData() {
+        var p = curPlaylist();
+        S.fav = p ? sanitizeStringList(Store.get("fav." + p.id, [])) : [];
+        S.hidden = p ? sanitizeFlagMap(Store.get("hid." + p.id, null)) : dict();
+        S.hiddenGroups = p ? sanitizeFlagMap(Store.get("hidg." + p.id, null)) : dict();
+        S.recent = p ? sanitizeStringList(Store.get("rec." + p.id, [])) : [];
+        rebuildFavSet();
+    }
+    /** Сбросить каналы (смена/удаление плейлиста, reset): версия растёт,
+        открытый список помечается устаревшим и не может играть чужие индексы. */
+    function clearChannels() {
+        S.channels = []; S.groups = []; S.byKey = dict();
+        S.loaded = false; S.loadedFor = null; S.loadError = "";
+        S.listCtx = null; S.chanVer++;
+        updateLoadingFlag();
     }
 
     /* ============================ Сеть ============================ */
-    /** GET с одной повторной попыткой и понятными ошибками. */
+    /** GET с одной повторной попыткой только при сетевой ошибке, тайм-ауте
+        или 5xx. 404/403 и прочие 4xx не повторяем — ответ не изменится. */
     function http(url, timeout, cb) {
         var attempt = 0;
         function once() {
             attempt++;
             var done = false, x;
-            function fin(err, text) {
+            function fin(err, text, retryable) {
                 if (done) return; done = true;
-                if (err && attempt < 2) { setTimeout(once, 700); return; }
+                if (err && retryable && attempt < 2) { setTimeout(once, 700); return; }
                 cb(err, text);
             }
             try {
@@ -351,16 +615,17 @@
                 x.timeout = timeout;
                 x.onreadystatechange = function () {
                     if (x.readyState !== 4) return;
-                    if (x.status >= 200 && x.status < 300) fin(null, x.responseText);
-                    else if (x.status === 404) fin("Сервер ответил: файл не найден (404). Проверьте ссылку.");
-                    else if (x.status === 403) fin("Сервер запретил доступ (403). Возможно, ссылка устарела.");
-                    else if (x.status) fin("Ошибка сервера " + x.status + ". Попробуйте ещё раз позже.");
-                    else fin("Нет связи или провайдер запретил чтение плейлиста из браузера. Проверьте интернет и ссылку.");
+                    if (x.status >= 200 && x.status < 300) fin(null, x.responseText, false);
+                    else if (x.status === 404) fin("Сервер ответил: файл не найден (404). Проверьте ссылку.", null, false);
+                    else if (x.status === 403) fin("Сервер запретил доступ (403). Возможно, ссылка устарела.", null, false);
+                    else if (x.status >= 500) fin("Ошибка сервера " + x.status + ". Попробуйте ещё раз позже.", null, true);
+                    else if (x.status) fin("Ошибка сервера " + x.status + ". Попробуйте ещё раз позже.", null, false);
+                    else fin("Нет связи или провайдер запретил чтение плейлиста из браузера. Проверьте интернет и ссылку.", null, true);
                 };
-                x.ontimeout = function () { fin("Сервер не отвечает (тайм-аут). Попробуйте ещё раз."); };
-                x.onerror = function () { fin("Нет связи или провайдер запретил чтение плейлиста из браузера. Проверьте интернет и ссылку."); };
+                x.ontimeout = function () { fin("Сервер не отвечает (тайм-аут). Попробуйте ещё раз.", null, true); };
+                x.onerror = function () { fin("Нет связи или провайдер запретил чтение плейлиста из браузера. Проверьте интернет и ссылку.", null, true); };
                 x.send();
-            } catch (e) { fin("Не удалось выполнить запрос: " + e.message); }
+            } catch (e) { fin("Не удалось выполнить запрос: " + e.message, null, false); }
         }
         once();
     }
@@ -372,79 +637,160 @@
     }
 
     /* ===================== Загрузка плейлиста и EPG ===================== */
-    function applyPlaylist(text) {
+    function applyPlaylist(text, playlistId) {
         var parsed = parseM3u(text), i;
         S.channels = parsed.channels;
         S.groups = groupChannels(S.channels);
-        S.byKey = {};
-        for (i = 0; i < S.channels.length; i++) {
-            if (!(S.channels[i].key in S.byKey)) S.byKey[S.channels[i].key] = i;
-        }
+        S.byKey = dict();
+        for (i = 0; i < S.channels.length; i++) S.byKey[S.channels[i].key] = i;
         S.loaded = true;
+        S.loadedFor = playlistId || S.curId;
         S.loadError = "";
+        S.chanVer++; // прежние listCtx/индексы экранов теперь устарели
         return parsed;
     }
 
-    /** Старт из кэша сразу, обновление — тихо в фоне. Старый кэш при неудачной
-        записи нового НЕ удаляем (можно остаться вообще без копии). */
-    function loadPlaylist(force, cb) {
-        var p = curPlaylist();
-        if (!p) { S.loaded = false; S.channels = []; S.groups = []; if (cb) cb("Плейлист не добавлен"); return; }
-        loadUserData();
-        var cached = Store.get("raw." + p.id, null);
-        if (cached && !force && !S.loaded) {
-            try { applyPlaylist(cached); } catch (e) { /* кэш битый — ждём сеть */ }
+    function updateLoadingFlag() {
+        S.loading = !!(S.curId && hasOwn(S.loads, S.curId));
+    }
+    function flushCallbacks(entry, err) {
+        var cbs = entry.callbacks.slice(), i;
+        entry.callbacks = [];
+        for (i = 0; i < cbs.length; i++) if (cbs[i]) cbs[i](err);
+    }
+    /** Инвалидировать летящую загрузку плейлиста (удаление, смена URL, reset):
+        её ответ будет проигнорирован, ожидающие получат честную ошибку. */
+    function invalidateLoad(id, msg) {
+        if (!hasOwn(S.loads, id)) return;
+        var entry = S.loads[id];
+        delete S.loads[id];
+        S.loadGen++;
+        updateLoadingFlag();
+        flushCallbacks(entry, msg || "Загрузка отменена");
+    }
+    function invalidateAllLoads(msg) {
+        var ids = [], id, i;
+        for (id in S.loads) if (hasOwn(S.loads, id)) ids.push(id);
+        for (i = 0; i < ids.length; i++) invalidateLoad(ids[i], msg);
+    }
+
+    /**
+     * Загрузка плейлиста (по умолчанию текущего, targetId — любого).
+     * Старт из кэша сразу; сеть — только если кэш старше TTL (30 мин)
+     * или force. Гонки: у каждой загрузки своё поколение; ответ применяется
+     * и пишется в кэш, только если поколение актуально и плейлист существует;
+     * applyPlaylist — только если плейлист всё ещё текущий (иначе обновляется
+     * лишь его кэш в фоне). Повторный вызов для того же плейлиста ставит
+     * callback в очередь ожидания той же загрузки, а не врёт cb(null);
+     * для другого плейлиста запускается параллельная загрузка.
+     * Старый кэш при неудачной записи нового НЕ удаляем.
+     */
+    function loadPlaylist(force, cb, targetId) {
+        var p = targetId ? findPlaylist(targetId) : curPlaylist();
+        if (!p) {
+            if (!targetId) { S.loaded = false; S.loadedFor = null; S.channels = []; S.groups = []; }
+            if (cb) cb("Плейлист не добавлен");
+            return;
         }
-        if (S.loading) { if (cb) cb(null); return; }
-        S.loading = true;
+        var isCur = p.id === S.curId;
+        updateLoadingFlag();
+        if (isCur) loadUserData();
+        var cached = Store.get("raw." + p.id, null);
+        var cachedAt = Store.get("rawtime." + p.id, 0) || S.loadTimes[p.id] || 0;
+        var fresh = !!(cached && cachedAt && (Date.now() - cachedAt) < PLAYLIST_TTL_MS) ||
+                    !!(S.loadTimes[p.id] && (Date.now() - S.loadTimes[p.id]) < PLAYLIST_TTL_MS);
+        if (isCur && cached && S.loadedFor !== p.id) {
+            try { applyPlaylist(cached, p.id); } catch (e) { /* кэш битый — ждём сеть */ }
+        }
+        if (!p.url) {
+            // Плейлист только из копии (код без ссылки): пустой URL не грузим.
+            var msg = "У этого плейлиста нет ссылки для обновления — он добавлен по коду только с копией. Чтобы обновить, добавьте его по коду или ссылке заново.";
+            if (isCur && S.loadedFor === p.id && !force) { if (cb) cb(null); return; }
+            if (force) warn(msg);
+            if (isCur && S.loadedFor !== p.id) S.loadError = msg;
+            if (cb) cb(msg);
+            return;
+        }
+        if (!force && fresh && (!isCur || S.loadedFor === p.id)) { if (cb) cb(null); return; }
+        if (hasOwn(S.loads, p.id)) {
+            var waiting = S.loads[p.id];
+            if (force) waiting.force = true;
+            if (cb) waiting.callbacks.push(cb);
+            return;
+        }
+        var gen = ++S.loadGen;
+        var entry = { gen: gen, callbacks: cb ? [cb] : [], force: !!force };
+        S.loads[p.id] = entry;
+        updateLoadingFlag();
         http(p.url, 20000, function (err, text) {
-            S.loading = false;
+            // Поколение устарело (удаление/reset/смена URL) — ответ в мусор,
+            // ожидающие уже получили ошибку при инвалидации.
+            if (!hasOwn(S.loads, p.id) || S.loads[p.id] !== entry || entry.gen !== gen) return;
+            delete S.loads[p.id];
+            updateLoadingFlag();
+            if (!findPlaylist(p.id)) { flushCallbacks(entry, "Плейлист удалён"); return; }
+            var curNow = S.curId === p.id;
             if (err || !/#EXTINF/i.test(text || "")) {
-                var msg = err || "По этой ссылке не плейлист M3U.";
-                if (!S.loaded) S.loadError = msg;
-                else if (force) warn("Не удалось обновить плейлист: " + msg);
-                if (cb) cb(S.loaded ? null : msg);
+                var emsg = err || "По этой ссылке не плейлист M3U.";
+                if (curNow && S.loadedFor !== p.id) S.loadError = emsg;
+                if (entry.force) warn("Не удалось обновить плейлист «" + p.name + "»: " + emsg);
+                flushCallbacks(entry, (curNow && S.loadedFor === p.id) ? null : emsg);
                 return;
             }
-            if (!Store.set("raw." + p.id, text)) {
-                // Не влезло в localStorage: работаем из памяти, старый кэш не трогаем.
-                if (force) warn("Плейлист большой и не помещается в память телевизора — кэш не обновлён, но каналы загружены.");
+            if (Store.set("raw." + p.id, text)) {
+                Store.set("rawtime." + p.id, Date.now());
+            } else if (entry.force) {
+                // Не влезло в localStorage: работаем из памяти, старый кэш и его время не трогаем.
+                warn("Плейлист большой и не помещается в память телевизора — кэш не обновлён, но каналы загружены.");
             }
-            var wasLoaded = S.loaded;
-            applyPlaylist(text);
-            if (force || !wasLoaded) info("Плейлист «" + p.name + "»: каналов — " + S.channels.length);
-            if (cb) cb(null);
+            S.loadTimes[p.id] = Date.now();
+            var wasLoaded = S.loadedFor === p.id;
+            if (curNow) {
+                applyPlaylist(text, p.id);
+                if (entry.force || !wasLoaded) info("Плейлист «" + p.name + "»: каналов — " + S.channels.length);
+            } else if (entry.force) {
+                info("Плейлист «" + p.name + "» обновлён в фоне: каналов — " + parseM3u(text).channels.length);
+            }
+            flushCallbacks(entry, null);
         });
     }
 
     /** EPG — опционально и неблокирующе: меню и списки его не ждут.
-        Сначала /epg/ своего хоста, при отсутствии — EPG существующего
-        приложения (veeiptv.duckdns.org). Нет файлов — молча без программы. */
+        Сначала /epg/ своего хоста, при отсутствии/битой форме — EPG
+        существующего приложения (veeiptv.duckdns.org). Нет файлов — молча без программы. */
     function loadEpg() {
+        if (S.epgLoading) return;
+        S.epgLoading = true;
         var roots = [BASE + "../epg/", "http://veeiptv.duckdns.org/epg/"];
-        function load(file, apply) {
+        var pending = 2;
+        function done() { if (--pending <= 0) S.epgLoading = false; }
+        function load(file, validate, apply) {
             (function tryRoot(n) {
-                if (n >= roots.length) return;
+                if (n >= roots.length) { done(); return; }
                 httpJson(roots[n] + file, 12000, function (err, d) {
-                    if (!err && d && apply(d)) return;
+                    if (!err && validate(d)) { apply(d); done(); return; }
                     tryRoot(n + 1);
                 });
             })(0);
         }
-        load("index.json", function (d) { S.epgIndex = d; return true; });
-        load("now.json", function (d) {
-            if (!d.d) return false;
-            S.epgNow = d.d;
-            return true;
-        });
+        load("index.json", validEpgIndex, function (d) { S.epgIndex = d; });
+        load("now.json", validEpgNow, function (d) { S.epgNow = d.d; });
+    }
+    function startEpgTimer() {
+        if (S.epgTimer) return; // без дублей таймеров при повторном ready
+        S.epgTimer = setInterval(loadEpg, EPG_REFRESH_MS);
     }
     function epgFor(ch) {
         if (!S.epgIndex || !S.epgNow) return null;
         var id = null;
-        if (ch.tvgId && S.epgIndex.i && S.epgIndex.i[ch.tvgId]) id = S.epgIndex.i[ch.tvgId];
-        else if (S.epgIndex.n) id = S.epgIndex.n[normName(ch.name)] || null;
-        if (!id || !S.epgNow[id]) return null;
-        return nowNext(S.epgNow[id], Math.floor(Date.now() / 60000));
+        if (ch.tvgId && isObj(S.epgIndex.i) && hasOwn(S.epgIndex.i, ch.tvgId)) id = S.epgIndex.i[ch.tvgId];
+        else if (isObj(S.epgIndex.n)) {
+            var nk = ch.norm || normName(ch.name);
+            if (hasOwn(S.epgIndex.n, nk)) id = S.epgIndex.n[nk];
+        }
+        // id может быть 0 — проверяем именно null и наличие ключа, а не истинность.
+        if (id == null || !hasOwn(S.epgNow, String(id))) return null;
+        return nowNext(S.epgNow[String(id)], Math.floor(Date.now() / 60000));
     }
     function fmtTime(minEpoch) {
         var d = new Date(minEpoch * 60000);
@@ -453,12 +799,15 @@
     }
 
     /* ============================ Экраны ============================ */
+    /** Скрытые каналы/категории при showHidden=false не показываются НИГДЕ:
+        ни во всех каналах и категориях, ни в избранном, недавних и поиске.
+        Единое правило предсказуемее исключений. */
     function visibleIndices(indices) {
-        if (S.settings.showHidden) return indices;
+        if (S.settings.showHidden) return indices.slice();
         var out = [], i, ch;
         for (i = 0; i < indices.length; i++) {
             ch = S.channels[indices[i]];
-            if (!S.hidden[ch.key] && !S.hiddenGroups[ch.group]) out.push(indices[i]);
+            if (ch && !S.hidden[ch.key] && !S.hiddenGroups[ch.group]) out.push(indices[i]);
         }
         return out;
     }
@@ -467,21 +816,21 @@
         for (i = 0; i < S.channels.length; i++) out.push(i);
         return visibleIndices(out);
     }
-    function favIndices() {
-        var out = [], i, idx;
-        for (i = 0; i < S.fav.length; i++) {
-            idx = S.byKey[S.fav[i]];
-            if (idx != null) out.push(idx);
+    function indicesByKeys(keys) {
+        var out = [], i;
+        for (i = 0; i < keys.length; i++) {
+            if (hasOwn(S.byKey, keys[i])) out.push(S.byKey[keys[i]]);
         }
-        return out;
+        return visibleIndices(out);
     }
-    function recentIndices() {
-        var out = [], i, idx;
-        for (i = 0; i < S.recent.length; i++) {
-            idx = S.byKey[S.recent[i]];
-            if (idx != null) out.push(idx);
+    function favIndices() { return indicesByKeys(S.fav); }
+    function recentIndices() { return indicesByKeys(S.recent); }
+    function catIndices(name) {
+        var i;
+        for (i = 0; i < S.groups.length; i++) {
+            if (S.groups[i].name === name) return visibleIndices(S.groups[i].indices);
         }
-        return out;
+        return [];
     }
 
     function channelItem(idx, number) {
@@ -492,23 +841,26 @@
             sub = fmtTime(epg.cur[0]) + " " + epg.cur[2];
             if (epg.next) sub += "  →  " + fmtTime(epg.next[0]) + " " + epg.next[2];
         } else sub = ch.group;
+        // Вместе с индексом передаём ключ: если список устарел после обновления
+        // каналов, play/panel найдут канал по ключу, а не сыграют чужой по индексу.
         var item = {
             label: esc(label),
             extensionLabel: esc(sub),
             icon: "live-tv",
             action: "interaction:commit",
-            data: { a: "play", idx: idx },
+            data: { a: "play", idx: idx, key: ch.key },
             "button:yellow:icon": "more-vert",
-            "button:yellow:action": "panel:" + req("chan:" + idx)
+            "button:yellow:action": "panel:" + req("chan:" + idx + ":" + encodeURIComponent(ch.key))
         };
         if (ch.logo) item.image = ch.logo;
         return item;
     }
 
     /** Постраничный список каналов: в MSX уходит не больше PAGE_SIZE пунктов. */
-    function channelListPage(title, indices, page, numbered) {
-        S.listCtx = { title: title, indices: indices.slice() };
+    function channelListPage(title, indices, page, numbered, kind, param) {
         var pg = paginate(indices, page), items = [], i;
+        S.listCtx = { title: title, indices: indices.slice(), ver: S.chanVer,
+                      page: pg.page, numbered: !!numbered, kind: kind || "", param: param || "" };
         if (pg.page > 0) items.push({ icon: "arrow-upward", label: "← Предыдущая страница (" + pg.page + " из " + pg.pages + ")",
             action: "content:" + req("listpage:" + (pg.page - 1)) });
         for (i = 0; i < pg.items.length; i++) {
@@ -523,6 +875,27 @@
             headline: esc(title) + " · " + pg.total + (pg.pages > 1 ? " · стр. " + (pg.page + 1) + "/" + pg.pages : "") + " · жёлтая кнопка — меню канала",
             items: items
         };
+    }
+    /** Пересобрать индексы открытого списка по его виду (после избранного/скрытия). */
+    function rebuildListIndices(ctx) {
+        if (ctx.kind === "fav") return favIndices();
+        if (ctx.kind === "recent") return recentIndices();
+        if (ctx.kind === "all") return allIndices();
+        if (ctx.kind === "cat") return catIndices(ctx.param);
+        if (ctx.kind === "search") return visibleIndices(searchChannels(S.channels, ctx.param));
+        return null;
+    }
+    /** Перерисовать текущий список на той же странице свежими данными. */
+    function refreshList() {
+        var ctx = S.listCtx;
+        if (!ctx) return false;
+        var indices = rebuildListIndices(ctx);
+        if (indices == null) {
+            if (ctx.ver !== S.chanVer) return false; // неизвестный вид и данные устарели
+            indices = ctx.indices;
+        }
+        act("content:data", channelListPage(ctx.title, indices, ctx.page, ctx.numbered, ctx.kind, ctx.param));
+        return true;
     }
 
     function messagePage(headline, text, retryId) {
@@ -550,21 +923,36 @@
         };
     }
 
-    function categoriesPage() {
-        var items = [], i, g, cnt;
+    /** Категории постранично, как каналы: по PAGE_SIZE с навигацией.
+        Категория без видимых каналов при showHidden=false не показывается. */
+    function categoriesPage(page) {
+        var visible = [], i, g, cnt;
         for (i = 0; i < S.groups.length; i++) {
             g = S.groups[i];
             if (!S.settings.showHidden && S.hiddenGroups[g.name]) continue;
             cnt = visibleIndices(g.indices).length;
+            if (!S.settings.showHidden && cnt === 0) continue;
+            visible.push({ name: g.name, count: cnt });
+        }
+        var pg = paginate(visible, page), items = [];
+        S.catsPage = pg.page;
+        if (pg.page > 0) items.push({ icon: "arrow-upward", label: "← Предыдущая страница (" + pg.page + " из " + pg.pages + ")",
+            action: "content:" + req("catspage:" + (pg.page - 1)) });
+        for (i = 0; i < pg.items.length; i++) {
+            g = pg.items[i];
             items.push({
-                icon: "folder", label: esc(g.name), extensionLabel: cnt + " каналов",
+                icon: "folder", label: esc(g.name), extensionLabel: g.count + " каналов",
                 action: "content:" + req("cat:" + encodeURIComponent(g.name) + ":0"),
                 "button:yellow:icon": "visibility-off",
                 "button:yellow:action": "panel:" + req("catmenu:" + encodeURIComponent(g.name))
             });
         }
+        if (pg.page < pg.pages - 1) items.push({ icon: "arrow-downward", label: "Следующая страница → (" + (pg.page + 2) + " из " + pg.pages + ")",
+            action: "content:" + req("catspage:" + (pg.page + 1)) });
         if (!items.length) items.push({ icon: "info", label: "Категорий нет" });
-        return { type: "list", cache: false, template: { type: "control", layout: "0,0,12,1" }, headline: "Категории · жёлтая кнопка — скрыть категорию", items: items };
+        return { type: "list", cache: false, template: { type: "control", layout: "0,0,12,1" },
+            headline: "Категории" + (pg.pages > 1 ? " · стр. " + (pg.page + 1) + "/" + pg.pages : "") + " · жёлтая кнопка — скрыть категорию",
+            items: items };
     }
 
     function playlistsPage() {
@@ -628,21 +1016,29 @@
         return { add: "Новый плейлист: ссылка M3U", code: "Код плейлиста (регистр важен)",
                  rename: "Название плейлиста", search: "Поиск канала" }[S.kb.mode] || "";
     }
+    /** На экране код маскируется точками; настоящее значение хранится в kb.value. */
+    function kbDisplay() {
+        if (!S.kb) return "";
+        if (S.kb.mode !== "code") return S.kb.value;
+        var s = "", i;
+        for (i = 0; i < S.kb.value.length; i++) s += "•";
+        return s;
+    }
     function keyboardPage() {
         var kb = S.kb, rows = KB_LAYOUTS[kb.layout], items = [], r, c, ch;
         items.push({ id: "kv", type: "space", layout: "0,0,12,1", color: "msx-black-soft",
-            text: "{col:msx-white}" + esc(kb.value) + "{col}{txt:msx-white-soft:▏}" });
+            text: "{col:msx-white}" + esc(kbDisplay()) + "{col}{txt:msx-white-soft:▏}" });
         for (r = 0; r < rows.length; r++) {
             for (c = 0; c < rows[r].length; c++) {
                 ch = rows[r].charAt(c);
                 if (kb.upper) ch = ch.toUpperCase();
                 items.push({ id: "k" + r + "_" + c, type: "button", layout: c + "," + (r + 1) + ",1,1",
-                    label: esc(ch), action: "interaction:commit", data: { a: "key", k: ch } });
+                    label: esc(ch), action: "interaction:commit", data: { a: "key", k: ch, fid: "k" + r + "_" + c } });
             }
         }
         function ctl(id, layout, icon, label, a, k) {
             items.push({ id: id, type: "button", layout: layout, icon: icon || null, label: label || null,
-                action: "interaction:commit", data: { a: a, k: k } });
+                action: "interaction:commit", data: { a: a, k: k, fid: id } });
         }
         ctl("kupper", "0,5,1,1", kb.upper ? "keyboard-capslock" : "keyboard-arrow-up", "", "kbupper");
         ctl("klang", "1,5,2,1", "", kb.layout === "ru" ? "EN" : "РУС", "kblayout");
@@ -651,26 +1047,61 @@
         ctl("kback", "7,5,1,1", "backspace", "", "kbback");
         ctl("kclear", "8,5,2,1", "", "Очистить", "kbclear");
         ctl("kdone", "10,5,2,1", "", "Готово", "kbdone");
-        if (items[1]) items[1].focus = true;
+        // Фокус остаётся на той же клавише при смене раскладки/регистра:
+        // id клавиши передаётся в data (fid) и возвращается сюда; если в новой
+        // раскладке такой позиции нет — ближайшая в том же ряду.
+        var focusId = kb.focusId || null, found = null, i;
+        for (i = 0; i < items.length; i++) if (items[i].id === focusId) found = items[i];
+        if (!found && focusId) {
+            var m = /^k(\d+)_(\d+)$/.exec(focusId);
+            if (m) {
+                var rr = Math.min(parseInt(m[1], 10), rows.length - 1);
+                var cc = Math.min(parseInt(m[2], 10), rows[rr].length - 1);
+                focusId = "k" + rr + "_" + cc;
+                for (i = 0; i < items.length; i++) if (items[i].id === focusId) found = items[i];
+            }
+        }
+        if (!found) found = items[1];
+        if (found) found.focus = true;
         return { type: "pages", headline: kbTitle(), cache: false, reuse: false, restore: false,
             pages: [{ items: items }] };
     }
     function openKeyboard(mode, initial, layout) {
-        S.kb = { mode: mode, value: initial || "", layout: layout || "en", upper: false, plId: null };
+        S.kb = { mode: mode, value: initial || "", layout: layout || "en", upper: false, plId: null, focusId: null };
         return keyboardPage();
     }
     function refreshKeyboard() {
-        if (S.kb) act("update:content:kv", { text: "{col:msx-white}" + esc(S.kb.value) + "{col}{txt:msx-white-soft:▏}" });
+        if (S.kb) act("update:content:kv", { text: "{col:msx-white}" + esc(kbDisplay()) + "{col}{txt:msx-white-soft:▏}" });
     }
-    function refreshKeyboardFull() { act("content:data", keyboardPage()); }
+    function refreshKeyboardFull(focusId) {
+        if (!S.kb) return;
+        if (focusId) S.kb.focusId = focusId;
+        act("content:data", keyboardPage());
+    }
 
     /* ============================ Действия ============================ */
     function playAction(ch, urlOverride) {
         var url = urlOverride || ch.url;
         if (S.settings.player === "hls") {
-            return "video:plugin:" + BASE + "video.html?url=" + encodeURIComponent(url);
+            // HLS-плагину прокидываем User-Agent/Referer из #EXTVLCOPT.
+            // Встроенному плееру MSX заголовки задать нельзя — честно никак,
+            // но данные канала не теряются и сработают при смене плеера.
+            var q = BASE + "video.html?url=" + encodeURIComponent(url);
+            if (ch.userAgent) q += "&ua=" + encodeURIComponent(ch.userAgent);
+            if (ch.referrer) q += "&ref=" + encodeURIComponent(ch.referrer);
+            return "video:plugin:" + q;
         }
         return "video:" + url;
+    }
+    /** Индекс канала по паре (idx, key) со старого экрана: если индекс уже
+        указывает на другой канал, ищем по ключу; не нашли — -1 (не играем чужой). */
+    function resolveIdx(idx, key) {
+        idx = parseInt(idx, 10);
+        if (key) {
+            if (S.channels[idx] && S.channels[idx].key === key) return idx;
+            return hasOwn(S.byKey, key) ? S.byKey[key] : -1;
+        }
+        return (idx >= 0 && S.channels[idx]) ? idx : -1;
     }
     function rememberRecent(ch) {
         var i = S.recent.indexOf(ch.key);
@@ -680,60 +1111,72 @@
         saveUserData();
     }
     /** Играть канал с соседями по текущему списку (страница целиком, до 100). */
-    function playChannel(idx) {
+    function playChannel(idx, key) {
+        idx = resolveIdx(idx, key);
         var ch = S.channels[idx];
-        if (!ch) return;
+        if (!ch) { warn("Список устарел — откройте раздел заново."); return; }
         rememberRecent(ch);
-        var indices = (S.listCtx && S.listCtx.indices.indexOf(idx) >= 0) ? S.listCtx.indices : [idx];
+        var ctxOk = S.listCtx && S.listCtx.ver === S.chanVer;
+        var indices = (ctxOk && S.listCtx.indices.indexOf(idx) >= 0) ? S.listCtx.indices : [idx];
         var pos = indices.indexOf(idx);
         var pageStart = Math.floor(pos / PAGE_SIZE) * PAGE_SIZE;
         var slice = indices.slice(pageStart, pageStart + PAGE_SIZE);
         var items = [], i, c;
         for (i = 0; i < slice.length; i++) {
             c = S.channels[slice[i]];
-            items.push({ title: esc(c.name), playerLabel: esc(c.name), action: playAction(c) });
+            if (c) items.push({ title: esc(c.name), playerLabel: esc(c.name), action: playAction(c) });
         }
         act("playlist:data", { items: items, index: pos - pageStart, startIndex: pos - pageStart });
     }
-    function toggleFav(idx) {
+    function toggleFav(idx, key) {
+        idx = resolveIdx(idx, key);
         var ch = S.channels[idx], i;
-        if (!ch) return;
+        if (!ch) { warn("Список устарел — откройте раздел заново."); return false; }
         i = S.fav.indexOf(ch.key);
         if (i >= 0) { S.fav.splice(i, 1); info("Убрано из избранного: " + ch.name); }
         else { S.fav.push(ch.key); info("В избранном №" + S.fav.length + ": " + ch.name); }
-        S.favSet = {};
-        for (i = 0; i < S.fav.length; i++) S.favSet[S.fav[i]] = i + 1;
+        rebuildFavSet();
         saveUserData();
+        return true;
     }
-    function moveFav(idx, dir) {
-        var ch = S.channels[idx], i = S.fav.indexOf(ch.key), j = i + dir, t;
+    function moveFav(idx, dir, key) {
+        idx = resolveIdx(idx, key);
+        var ch = S.channels[idx];
+        if (!ch) { warn("Список устарел — откройте раздел заново."); return; }
+        var i = S.fav.indexOf(ch.key), j = i + dir, t;
         if (i < 0 || j < 0 || j >= S.fav.length) return;
         t = S.fav[i]; S.fav[i] = S.fav[j]; S.fav[j] = t;
-        S.favSet = {};
-        for (i = 0; i < S.fav.length; i++) S.favSet[S.fav[i]] = i + 1;
+        rebuildFavSet();
         saveUserData();
-        act("content:data", channelListPage("Избранное", favIndices(), 0, true));
+        // Страница сохраняется: перерисовываем текущий список избранного как есть,
+        // а не прыгаем на первую страницу.
+        if (S.listCtx && S.listCtx.kind === "fav") refreshList();
+        else act("content:data", channelListPage("Избранное", favIndices(), Math.floor(j / PAGE_SIZE), true, "fav"));
     }
 
-    function channelPanel(idx) {
-        var ch = S.channels[idx], items = [], epg = epgFor(ch);
-        if (!ch) return messagePage("Канал", "Канал не найден");
-        items.push({ icon: "play-arrow", label: "Смотреть", action: "interaction:commit", data: { a: "play", idx: idx } });
+    function channelPanel(idx, key) {
+        idx = resolveIdx(idx, key);
+        var ch = S.channels[idx], items = [], epg;
+        if (!ch) return messagePage("Канал", "Канал не найден — список устарел, откройте раздел заново.");
+        epg = epgFor(ch);
+        items.push({ icon: "play-arrow", label: "Смотреть", action: "interaction:commit", data: { a: "play", idx: idx, key: ch.key } });
         items.push({ icon: "star", label: S.favSet[ch.key] ? "Убрать из избранного" : "В избранное",
-                     action: "interaction:commit", data: { a: "fav", idx: idx } });
+                     action: "interaction:commit", data: { a: "fav", idx: idx, key: ch.key } });
         if (S.favSet[ch.key]) {
-            items.push({ icon: "arrow-upward", label: "В избранном выше", action: "interaction:commit", data: { a: "favup", idx: idx } });
-            items.push({ icon: "arrow-downward", label: "В избранном ниже", action: "interaction:commit", data: { a: "favdown", idx: idx } });
+            items.push({ icon: "arrow-upward", label: "В избранном выше", action: "interaction:commit", data: { a: "favup", idx: idx, key: ch.key } });
+            items.push({ icon: "arrow-downward", label: "В избранном ниже", action: "interaction:commit", data: { a: "favdown", idx: idx, key: ch.key } });
         }
         items.push({ icon: S.hidden[ch.key] ? "visibility" : "visibility-off",
                      label: S.hidden[ch.key] ? "Показать канал" : "Скрыть канал",
-                     action: "interaction:commit", data: { a: "hide", idx: idx } });
+                     action: "interaction:commit", data: { a: "hide", idx: idx, key: ch.key } });
         if (ch.catchup || ch.catchupSource) {
+            // Смещения больше catchup-days не предлагаем, если срок архива известен;
+            // если неизвестен (0) — оставляем стандартный набор.
             var offsets = [1, 3, 6, 12, 24], i;
             for (i = 0; i < offsets.length; i++) {
                 if (ch.catchupDays && offsets[i] > ch.catchupDays * 24) continue;
                 items.push({ icon: "history", label: "Архив: " + offsets[i] + " ч назад",
-                             action: "interaction:commit", data: { a: "archive", idx: idx, hours: offsets[i] } });
+                             action: "interaction:commit", data: { a: "archive", idx: idx, key: ch.key, hours: offsets[i] } });
             }
         }
         if (epg && epg.cur) {
@@ -744,19 +1187,49 @@
         return { type: "list", cache: false, template: { type: "control", layout: "0,0,12,1" }, headline: esc(ch.name), items: items };
     }
 
-    function addPlaylist(name, url, m3uCopy) {
-        var id = "pl" + new Date().getTime().toString(36);
-        S.playlists.push({ id: id, name: name || "Плейлист", url: url });
+    /**
+     * Добавить плейлист; повторное добавление по тому же URL или коду не плодит
+     * дубль: существующий обновляется (имя/URL/копия) и делается текущим.
+     * opts: {codeId, freshCopy} — freshCopy=true, если копия только что скачана
+     * (тогда TTL не даст качать её второй раз).
+     */
+    function addPlaylist(name, url, m3uCopy, opts) {
+        opts = opts || {};
+        url = trim(url || "");
+        var existing = null, i, p;
+        for (i = 0; i < S.playlists.length; i++) {
+            p = S.playlists[i];
+            if ((opts.codeId && p.codeId === opts.codeId) || (url && p.url && trim(p.url) === url)) { existing = p; break; }
+        }
+        var id, wasExisting = !!existing;
+        if (existing) {
+            id = existing.id;
+            invalidateLoad(id, "Плейлист обновлён"); // летящий ответ по старому URL не применится
+            if (name) existing.name = name;
+            if (url) existing.url = url;
+            if (opts.codeId) existing.codeId = opts.codeId;
+        } else {
+            id = "pl" + new Date().getTime().toString(36);
+            p = { id: id, name: name || "Плейлист", url: url };
+            if (opts.codeId) p.codeId = opts.codeId;
+            S.playlists.push(p);
+            existing = p;
+        }
         S.curId = id;
         Store.set("cur", id);
         savePlaylists();
-        if (m3uCopy) Store.set("raw." + id, m3uCopy);
-        S.loaded = false; S.channels = []; S.groups = [];
+        if (m3uCopy) {
+            Store.set("raw." + id, m3uCopy);
+            if (opts.freshCopy) Store.set("rawtime." + id, Date.now());
+            else Store.del("rawtime." + id); // возраст копии неизвестен — обновим по URL, если он есть
+        }
+        clearChannels();
         loadUserData();
-        if (m3uCopy) { try { applyPlaylist(m3uCopy); } catch (e) {} }
+        if (m3uCopy) { try { applyPlaylist(m3uCopy, id); } catch (e) {} }
         loadPlaylist(false, null);
         act("menu:data", menuData());
-        act("content:data", messagePage("Плейлист добавлен", "«" + (name || "Плейлист") + "» — теперь текущий. Каналы в разделах меню слева."));
+        act("content:data", messagePage(wasExisting ? "Плейлист уже был — обновлён" : "Плейлист добавлен",
+            "«" + existing.name + "» — теперь текущий. Каналы в разделах меню слева."));
     }
 
     function addByUrl(url) {
@@ -769,7 +1242,8 @@
                 return;
             }
             var parsed = parseM3u(text);
-            addPlaylist(parsed.name || "Плейлист", url, text);
+            // Без #PLAYLIST имя не передаём: у существующего плейлиста оно сохранится.
+            addPlaylist(parsed.name || null, url, text, { freshCopy: true });
         });
     }
 
@@ -792,7 +1266,7 @@
                     try { data = openCodeData(k.key, text); }
                     catch (e) { warn("Код не подошёл или файл повреждён."); return; }
                     if (!data.u && !data.m) { warn("В файле кода нет плейлиста."); return; }
-                    addPlaylist(data.n || "Плейлист по коду", data.u || "", data.m || null);
+                    addPlaylist(data.n || "Плейлист по коду", data.u || "", data.m || null, { codeId: k.id });
                 });
             })(0);
         }, 50);
@@ -802,50 +1276,70 @@
         if (!d || !d.a) return;
         var kb = S.kb;
         switch (d.a) {
-            case "play": playChannel(d.idx); break;
-            case "fav": toggleFav(d.idx); act("close"); break;
-            case "favup": moveFav(d.idx, -1); break;
-            case "favdown": moveFav(d.idx, 1); break;
+            case "play": playChannel(d.idx, d.key); break;
+            case "fav": toggleFav(d.idx, d.key); act("close"); refreshList(); break;
+            case "favup": moveFav(d.idx, -1, d.key); break;
+            case "favdown": moveFav(d.idx, 1, d.key); break;
             case "hide": {
-                var ch = S.channels[d.idx];
+                var hidx = resolveIdx(d.idx, d.key), ch = S.channels[hidx];
                 if (ch) {
                     if (S.hidden[ch.key]) delete S.hidden[ch.key]; else S.hidden[ch.key] = true;
                     saveUserData();
                     info(S.hidden[ch.key] ? "Канал скрыт: " + ch.name : "Канал снова виден: " + ch.name);
-                }
+                } else warn("Список устарел — откройте раздел заново.");
                 act("close");
+                refreshList();
                 break;
             }
             case "archive": {
-                var c2 = S.channels[d.idx];
-                if (c2) {
-                    var start = Math.floor(Date.now() / 1000) - d.hours * 3600;
-                    rememberRecent(c2);
-                    act(playAction(c2, archiveUrl(c2, start, 3600)));
+                var aidx = resolveIdx(d.idx, d.key), c2 = S.channels[aidx];
+                if (!c2) { warn("Список устарел — откройте раздел заново."); break; }
+                if (c2.catchupDays && d.hours > c2.catchupDays * 24) {
+                    warn("Архив этого канала доступен только за " + c2.catchupDays + " дн.");
+                    break;
                 }
+                var start = Math.floor(Date.now() / 1000) - d.hours * 3600;
+                rememberRecent(c2);
+                act(playAction(c2, archiveUrl(c2, start, 3600)));
                 break;
             }
             case "plselect":
+                if (!findPlaylist(d.id)) break;
                 S.curId = d.id; Store.set("cur", d.id);
-                S.loaded = false; S.channels = []; S.groups = [];
+                clearChannels();
                 loadPlaylist(false, null);
                 act("menu:data", menuData());
                 act("content:data", playlistsPage());
                 break;
             case "plreload":
-                loadPlaylist(true, function () { act("content:data", settingsPage()); });
+                // Предсказуемое поведение: «Обновить» обновляет именно указанный
+                // плейлист (d.id из меню плейлиста; без id — текущий из настроек).
+                // Не текущий обновляется в фоне (только его кэш), текущий не переключается.
+                if (d.id && d.id !== S.curId) {
+                    if (!findPlaylist(d.id)) break;
+                    info("Обновление плейлиста в фоне…");
+                    act("close");
+                    loadPlaylist(true, null, d.id);
+                } else if (d.id) {
+                    act("close");
+                    loadPlaylist(true, null, d.id);
+                } else {
+                    loadPlaylist(true, function () { act("content:data", settingsPage()); });
+                }
                 break;
             case "pldelete": {
-                var i;
+                var i, wasCur = S.curId === d.id;
+                invalidateLoad(d.id, "Плейлист удалён");
                 for (i = S.playlists.length - 1; i >= 0; i--) {
                     if (S.playlists[i].id === d.id) S.playlists.splice(i, 1);
                 }
-                Store.del("raw." + d.id); Store.del("fav." + d.id);
+                Store.del("raw." + d.id); Store.del("rawtime." + d.id); Store.del("fav." + d.id);
                 Store.del("hid." + d.id); Store.del("hidg." + d.id); Store.del("rec." + d.id);
-                if (S.curId === d.id) {
+                delete S.loadTimes[d.id];
+                if (wasCur) {
                     S.curId = S.playlists.length ? S.playlists[0].id : null;
                     Store.set("cur", S.curId);
-                    S.loaded = false; S.channels = []; S.groups = [];
+                    clearChannels();
                     loadPlaylist(false, null);
                 }
                 savePlaylists();
@@ -858,7 +1352,7 @@
                 else S.hiddenGroups[d.name] = true;
                 saveUserData();
                 act("close");
-                act("content:data", categoriesPage());
+                act("content:data", categoriesPage(S.catsPage));
                 break;
             case "togglehidden":
                 S.settings.showHidden = !S.settings.showHidden;
@@ -866,10 +1360,11 @@
                 act("content:data", settingsPage());
                 break;
             case "setplayer":
-                S.settings.player = d.v; saveSettings();
+                S.settings.player = d.v === "hls" ? "hls" : "native"; saveSettings();
                 act("content:data", settingsPage());
                 break;
             case "resetall":
+                invalidateAllLoads("Сброс настроек");
                 try {
                     var keys = [], i2;
                     for (i2 = 0; i2 < localStorage.length; i2++) {
@@ -878,18 +1373,20 @@
                     }
                     for (i2 = 0; i2 < keys.length; i2++) localStorage.removeItem(keys[i2]);
                 } catch (e) {}
-                S.playlists = []; S.curId = null; S.channels = []; S.groups = []; S.loaded = false;
+                S.playlists = []; S.curId = null;
                 S.settings = { player: "native", showHidden: false };
+                S.loadTimes = dict(); S.epgIndex = null; S.epgNow = null; S.kb = null; S.catsPage = 0;
+                clearChannels();
                 loadUserData();
                 act("menu:data", menuData());
                 act("content:data", messagePage("Сброшено", "Все данные Muse TV удалены с телевизора."));
                 break;
-            case "key": if (kb) { kb.value += d.k; refreshKeyboard(); } break;
-            case "kbback": if (kb) { kb.value = kb.value.slice(0, -1); refreshKeyboard(); } break;
-            case "kbclear": if (kb) { kb.value = ""; refreshKeyboard(); } break;
-            case "kbupper": if (kb) { kb.upper = !kb.upper; refreshKeyboardFull(); } break;
-            case "kblayout": if (kb) { kb.layout = kb.layout === "ru" ? "en" : "ru"; refreshKeyboardFull(); } break;
-            case "kbsym": if (kb) { kb.layout = kb.layout === "sym" ? "en" : "sym"; refreshKeyboardFull(); } break;
+            case "key": if (kb) { kb.value += d.k; if (d.fid) kb.focusId = d.fid; refreshKeyboard(); } break;
+            case "kbback": if (kb) { kb.value = kb.value.slice(0, -1); if (d.fid) kb.focusId = d.fid; refreshKeyboard(); } break;
+            case "kbclear": if (kb) { kb.value = ""; if (d.fid) kb.focusId = d.fid; refreshKeyboard(); } break;
+            case "kbupper": if (kb) { kb.upper = !kb.upper; refreshKeyboardFull(d.fid); } break;
+            case "kblayout": if (kb) { kb.layout = kb.layout === "ru" ? "en" : "ru"; refreshKeyboardFull(d.fid); } break;
+            case "kbsym": if (kb) { kb.layout = kb.layout === "sym" ? "en" : "sym"; refreshKeyboardFull(d.fid); } break;
             case "kbdone": {
                 if (!kb) break;
                 var mode = kb.mode, value = kb.value, plId = kb.plId;
@@ -898,7 +1395,7 @@
                 else if (mode === "code") addByCode(value);
                 else if (mode === "search") {
                     var found = visibleIndices(searchChannels(S.channels, value));
-                    act("content:data", channelListPage("Поиск: " + value, found, 0, false));
+                    act("content:data", channelListPage("Поиск: " + value, found, 0, false, "search", value));
                 } else if (mode === "rename") {
                     var i3;
                     for (i3 = 0; i3 < S.playlists.length; i3++) {
@@ -922,9 +1419,9 @@
             ] });
             return;
         }
-        if (S.loaded) { cb(makePage()); return; }
+        if (isLoadedCur()) { cb(makePage()); return; }
         loadPlaylist(false, function (err) {
-            if (S.loaded) cb(makePage());
+            if (isLoadedCur()) cb(makePage());
             else cb(messagePage("Плейлист не загрузился", S.loadError || err || "Неизвестная ошибка", "all"));
         });
     }
@@ -935,6 +1432,7 @@
             // Меню не ждёт ни плейлист, ни EPG: всё грузится параллельно в фоне.
             loadPlaylist(false, null);
             loadEpg();
+            startEpgTimer();
         };
         this.handleEvent = function () {};
         this.handleData = function (data) { handleCommit(data && data.data ? data.data : data); };
@@ -944,32 +1442,32 @@
             var head = parts[0];
             if (dataId === "start") { callback(menuData()); return; }
             if (head === "fav") return needChannels(callback, function () {
-                return channelListPage("Избранное", favIndices(), 0, true);
+                return channelListPage("Избранное", favIndices(), 0, true, "fav");
             });
             if (head === "recent") return needChannels(callback, function () {
-                return channelListPage("Недавние", recentIndices(), 0, false);
+                return channelListPage("Недавние", recentIndices(), 0, false, "recent");
             });
             if (head === "all") return needChannels(callback, function () {
-                return channelListPage("Все каналы", allIndices(), 0, true);
+                return channelListPage("Все каналы", allIndices(), 0, true, "all");
             });
             if (head === "listpage") {
                 var page = parseInt(parts[1], 10) || 0;
-                if (S.listCtx) {
-                    var numbered = S.listCtx.title === "Все каналы" || S.listCtx.title === "Избранное";
-                    callback(channelListPage(S.listCtx.title, S.listCtx.indices, page, numbered));
+                if (S.listCtx && S.listCtx.ver === S.chanVer) {
+                    callback(channelListPage(S.listCtx.title, S.listCtx.indices, page,
+                        S.listCtx.numbered, S.listCtx.kind, S.listCtx.param));
                 } else callback(messagePage("Список", "Список устарел, откройте раздел заново."));
                 return;
             }
-            if (head === "cats") return needChannels(callback, categoriesPage);
+            if (head === "cats") return needChannels(callback, function () { return categoriesPage(0); });
+            if (head === "catspage") {
+                var cpage = parseInt(parts[1], 10) || 0;
+                return needChannels(callback, function () { return categoriesPage(cpage); });
+            }
             if (head === "cat") {
                 var gname = decodeURIComponent(parts.slice(1, -1).join(":"));
                 var gpage = parseInt(parts[parts.length - 1], 10) || 0;
                 return needChannels(callback, function () {
-                    var i, indices = [];
-                    for (i = 0; i < S.groups.length; i++) {
-                        if (S.groups[i].name === gname) indices = visibleIndices(S.groups[i].indices);
-                    }
-                    return channelListPage(gname, indices, gpage, false);
+                    return channelListPage(gname, catIndices(gname), gpage, false, "cat", gname);
                 });
             }
             if (head === "catmenu") {
@@ -981,15 +1479,18 @@
                 ]});
                 return;
             }
-            if (head === "chan") { callback(channelPanel(parseInt(parts[1], 10))); return; }
+            if (head === "chan") {
+                var chanKey = parts.length > 2 ? decodeURIComponent(parts.slice(2).join(":")) : null;
+                callback(channelPanel(parseInt(parts[1], 10), chanKey));
+                return;
+            }
             if (head === "pls") { callback(playlistsPage()); return; }
             if (head === "plmenu") {
-                var pid = parts[1], pl = null, i;
-                for (i = 0; i < S.playlists.length; i++) if (S.playlists[i].id === pid) pl = S.playlists[i];
+                var pid = parts[1], pl = findPlaylist(pid);
                 callback({ type: "list", cache: false, template: { type: "control", layout: "0,0,12,1" }, headline: pl ? esc(pl.name) : "Плейлист", items: [
                     { icon: "check-circle", label: "Сделать текущим", action: "interaction:commit", data: { a: "plselect", id: pid } },
                     { icon: "edit", label: "Переименовать", action: "content:" + req("kbd:rename:" + pid) },
-                    { icon: "refresh", label: "Обновить", action: "interaction:commit", data: { a: "plreload" } },
+                    { icon: "refresh", label: "Обновить", action: "interaction:commit", data: { a: "plreload", id: pid } },
                     { icon: "delete", label: "Удалить", action: "interaction:commit", data: { a: "pldelete", id: pid } }
                 ]});
                 return;
@@ -1013,8 +1514,7 @@
                     return needChannels(callback, function () { return openKeyboard("search", "", "ru"); });
                 }
                 if (mode === "rename") {
-                    var rid = parts[2], rpl = null, j;
-                    for (j = 0; j < S.playlists.length; j++) if (S.playlists[j].id === rid) rpl = S.playlists[j];
+                    var rid = parts[2], rpl = findPlaylist(rid);
                     var page2 = openKeyboard("rename", rpl ? rpl.name : "", "ru");
                     S.kb.plId = rid;
                     callback(page2);

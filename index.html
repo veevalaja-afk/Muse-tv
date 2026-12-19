@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Muse TV — IPTV-плеер для Media Station X</title>
+<style>
+  body { margin: 0; padding: 24px 16px 48px; background: #10182b; color: #e8ecf5;
+         font-family: Arial, Helvetica, sans-serif; line-height: 1.55; }
+  main { max-width: 720px; margin: 0 auto; }
+  h1 { font-size: 34px; margin: 8px 0 4px; }
+  h2 { font-size: 21px; margin: 32px 0 8px; }
+  p, li { font-size: 16px; }
+  .sub { color: #a9b4cc; margin-top: 0; }
+  .param { background: #1b2a4a; border: 1px solid #35507f; border-radius: 10px;
+           padding: 18px; margin: 20px 0; text-align: center; }
+  .param .label { color: #a9b4cc; font-size: 14px; margin-bottom: 6px; }
+  .param .value { font-size: 28px; font-weight: bold; letter-spacing: 0.5px;
+                  word-break: break-all; }
+  ol li { margin-bottom: 8px; }
+  a { color: #7fb0ff; }
+  .note { color: #a9b4cc; font-size: 14px; }
+  code { background: #1b2a4a; padding: 1px 6px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Muse TV</h1>
+  <p class="sub">IPTV-плеер для Media Station X: ваши M3U-плейлисты на телевизоре.</p>
+
+  <p>Muse TV показывает каналы из плейлистов формата M3U: категории, поиск
+  (в том числе латиницей, например <code>pervy</code> найдёт «Первый»),
+  избранное, недавние каналы, скрытие лишнего, архив передач для каналов
+  с catchup и программу передач «сейчас → далее», если она доступна.
+  Плейлист добавляется по ссылке или по короткому коду с экранной
+  клавиатуры — длинную ссылку с пульта вводить не нужно.</p>
+
+  <div class="param">
+    <div class="label">Стартовый параметр для Media Station X</div>
+    <div class="value">veemuse.duckdns.org</div>
+  </div>
+
+  <h2>Как подключить</h2>
+  <ol>
+    <li>Установите на телевизор приложение <strong>Media Station X</strong>
+        (оно есть в магазинах приложений большинства Smart TV).</li>
+    <li>Откройте Media Station X и введите стартовый параметр
+        <strong>veemuse.duckdns.org</strong> — точно так, без
+        <code>http://</code> и без путей в конце.</li>
+    <li>Откроется Muse TV. Зайдите в «Плейлисты» и добавьте свой плейлист:
+        по ссылке на M3U или по коду, если вам его выдали.</li>
+    <li>Выберите канал в списке — воспроизведение начнётся само.
+        Соседние каналы переключаются стрелками, меню канала —
+        жёлтой кнопкой пульта.</li>
+  </ol>
+
+  <h2>Что нужно знать</h2>
+  <p>Сам Muse TV каналов не содержит: он только показывает плейлист,
+  который вы добавили сами. Ссылку на плейлист и код никому не
+  передавайте — кто их знает, получит ваш плейлист. Настройки,
+  избранное и кэш плейлиста хранятся на самом телевизоре.</p>
+
+  <p class="note">Исходный код и описание:
+  <a href="https://github.com/veevalaja-afk/Muse-tv">github.com/veevalaja-afk/Muse-tv</a></p>
+</main>
+</body>
+</html>
