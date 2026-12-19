@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.5.0";
+    var VERSION = "0.6.0";
     var BASE = window.location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");
     var SELF = window.location.href.replace(/[?#].*$/, ""); // plugin.html (или тестовая копия)
     /* Оформление как в Android-версии: тёмно-синий фон, карточки #262E42, акцент красный. */
@@ -747,13 +747,15 @@
             vis = visible(); hg = hiddenGroups(); f = favs().length;
             for (i = 0; i < vis.length; i++) cnt[PL.channels[vis[i]].g] = (cnt[PL.channels[vis[i]].g] || 0) + 1;
             if (f) m.push({ icon: "star", label: "Избранное", extensionLabel: String(f), data: req("list.fav") });
+            // Поиск — сразу после избранного (без избранного — первым).
+            m.push({ icon: "search", label: "Поиск", data: req("kbd.search") });
             m.push({ type: "separator", label: "Категории" });
             for (i = 0; i < PL.groups.length; i++) {
                 if (!cnt[i] || hg.indexOf(PL.groups[i]) >= 0) continue;
                 m.push({ icon: "folder", label: esc(PL.groups[i]), extensionLabel: String(cnt[i]), data: req("list.g" + i) });
             }
             m.push({ type: "separator" });
-            m.push({ icon: "search", label: "Поиск", data: req("kbd.search") });        }
+        }
         if (!EFIR_APP) m.push({ icon: "playlist-play", label: "Плейлисты", extensionLabel: esc(cur.name), data: req("pls") });
         m.push({ icon: "settings", label: "Настройки", data: req("settings") });
         if (!PL) m.unshift({ icon: "error", label: "Плейлист не загружен", data: errorContent(loadError || "нет связи") });
@@ -958,7 +960,7 @@
                 items: [{
                     type: "default", layout: "0,0,12,5", color: "msx-glass", headline: "Управление",
                     text: [
-                        "{ico:menu} Меню слева: избранное, категории, поиск, " + (EFIR_APP ? "" : "плейлисты, ") + "настройки.{br}",
+                        "{ico:menu} Меню слева: избранное, поиск, категории, " + (EFIR_APP ? "" : "плейлисты, ") + "настройки.{br}",
                         "{ico:live-tv} OK на канале — смотреть. В списке каналов: долгое OK — добавить / убрать из избранного.{br}В плеере: ◄ ► — соседние каналы, ▲ — список, ▼ — программа, цифры — номер канала, OK — панель,{br}",
                         "{ico:event-note} кнопка «программа» в панели — передачи по дням: ● эфир, {ico:history} запись, {ico:schedule} будущая.{br}",
                         "{ico:star} Избранное — кнопка ★ в панели плеера или в программе канала; номера — Настройки → «Редактировать избранное». Категории скрываются в настройках.{br}",
