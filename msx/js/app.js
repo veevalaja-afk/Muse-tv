@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.17.0";
+    var VERSION = "0.18.0";
     var BASE = window.location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");
     var SELF = window.location.href.replace(/[?#].*$/, ""); // plugin.html (или тестовая копия)
     /* Оформление как в Android-версии: тёмно-синий фон, карточки #262E42, акцент красный. */
@@ -16,6 +16,8 @@
     var BG = BASE + "img/bg.png" + IMGV;
     var C = { card: "#262E42", logo: "#1B2233", panel: "rgba(22,29,46,0.92)", bar: "#DDE2EE", barBack: "#4A5470", accent: "#E53935" };
     var EPG = "https://veeiptv.duckdns.org/epg/";
+    // Хранилище настроек плейлистов (Firebase Realtime Database, без «/» на конце); пусто — выключено.
+    var SYNC_URL = "https://iptv-settings-default-rtdb.europe-west1.firebasedatabase.app";
     var CLOCK = "{ico:access-time} {now:time:hh:mm}";
     var DAY = 1440; // минут в сутках
 
@@ -111,7 +113,9 @@
             try { var v = localStorage.getItem(NS + k); return v == null ? def : JSON.parse(v); } catch (e) { return def; }
         },
         set: function (k, v) {
-            try { localStorage.setItem(NS + k, JSON.stringify(v)); return true; } catch (e) { return false; }
+            try { localStorage.setItem(NS + k, JSON.stringify(v)); } catch (e) { return false; }
+            Sync.touch(k);
+            return true;
         },
         del: function (k) { try { localStorage.removeItem(NS + k); } catch (e) { } }
     };
@@ -225,10 +229,15 @@
         }
         function bw(b) { var w = [], i; for (i = 0; i < 16; i++) w.push((b[i * 4] << 24) | (b[i * 4 + 1] << 16) | (b[i * 4 + 2] << 8) | b[i * 4 + 3]); return w; }
         function hex(b) { var s = "", i; for (i = 0; i < b.length; i++) s += (b[i] < 16 ? "0" : "") + b[i].toString(16); return s; }
+        function random16() {
+            var r = [], i, a;
+            try { a = new Uint8Array(16); window.crypto.getRandomValues(a); for (i = 0; i < 16; i++) r.push(a[i]); return r; } catch (e) { }
+            return wordsToBytes(sha(strBytes(new Date().getTime() + "|" + Math.random() + "|" + Math.random() + "|" + Math.random()))).slice(0, 16);
+        }
         return {
             /** Код → {id: имя файла, key: ключ} (~20000 повторов: на телевизоре около секунды). */
-            derive: function (code) {
-                var dk = pbkdf2(strBytes(code), strBytes("veeiptv-code-v1"), 20000);
+            derive: function (code, salt) {
+                var dk = pbkdf2(strBytes(code), strBytes(salt || "veeiptv-code-v1"), 20000);
                 return { id: hex(dk.slice(0, 16)), key: dk.slice(16) };
             },
             /** Расшифровать содержимое файла; не тот ключ — исключение. */
@@ -246,17 +255,28 @@
                 var plain = decodeURIComponent(escape(out.join("")));
                 if (plain.substring(0, 4) !== "VEE1") throw new Error("код не подошёл");
                 return JSON.parse(plain.substring(4));
+            },
+            /** Обратное к open: объект → base64. */
+            seal: function (key, obj) {
+                var plain = unescape(encodeURIComponent("VEE1" + JSON.stringify(obj))), n = plain.length, nonce = random16(),
+                    pre = key.concat(nonce), out = [], i, b, ks;
+                for (i = 0; i < 16; i++) out.push(String.fromCharCode(nonce[i]));
+                for (b = 0; b * 32 < n; b++) {
+                    ks = wordsToBytes(sha(pre.concat([(b >>> 24) & 255, (b >>> 16) & 255, (b >>> 8) & 255, b & 255])));
+                    for (i = 0; i < 32 && b * 32 + i < n; i++) out.push(String.fromCharCode(plain.charCodeAt(b * 32 + i) ^ ks[i]));
+                }
+                return btoa(out.join(""));
             }
         };
     })();
 
     /* -------------------------------- Сеть -------------------------------- */
-    function http(url, timeout, cb) {
+    function http(url, timeout, cb, put) {
         var done = false, x;
         function fin(err, text) { if (!done) { done = true; cb(err, text); } }
         try {
             x = new XMLHttpRequest();
-            x.open("GET", url, true);
+            x.open(put == null ? "GET" : "PUT", url, true);
             x.timeout = timeout;
             x.onreadystatechange = function () {
                 if (x.readyState === 4) {
@@ -265,7 +285,7 @@
                 }
             };
             x.ontimeout = function () { fin("сервер не отвечает"); };
-            x.send();
+            x.send(put == null ? null : put);
         } catch (e) { fin(e.message); }
     }
     function httpJson(url, timeout, cb) {
@@ -276,6 +296,145 @@
             cb(null, d);
         });
     }
+
+    /* ---------------- Настройки плейлиста на всех устройствах --------------
+     * Избранное (порядок = номера), папки избранного, скрытые категории и каналы хранятся ещё и в SYNC_URL.
+     * Ссылка плейлиста → PBKDF2 (соль "veeiptv-sync-v1") → имя записи и ключ шифра, поэтому вход
+     * по ссылке и по коду (в нём та же ссылка) находит одни и те же настройки, а хранилище видит
+     * только шифр. Перед записью всегда читаем и сливаем: syncbase.<id> — что было общим в прошлый раз,
+     * по нему видно, что изменили здесь, а что — на другом устройстве. */
+    var Sync = (function () {
+        var KEYS = ["fav", "favg", "hg", "hc"], running = false, quiet = false, timers = {}, pulled = {}, st = {};
+        function on() { return !!SYNC_URL && !EFIR_APP; }
+        function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
+        function isMap(k) { return k === "favg"; }
+        /** Только наши поля правильного вида: чужие или битые данные не должны ломать плеер. */
+        function clean(d) {
+            var r = {}, i, k, v;
+            for (i = 0; i < KEYS.length; i++) {
+                k = KEYS[i]; v = d && d[k];
+                r[k] = isMap(k) ? (v && typeof v === "object" && !(v instanceof Array) ? v : {}) : (v instanceof Array ? v : []);
+            }
+            return r;
+        }
+        function local(id) {
+            var r = {}, i;
+            for (i = 0; i < KEYS.length; i++) r[KEYS[i]] = Store.get(KEYS[i] + "." + id, null);
+            return clean(r);
+        }
+        function same(a, b) {
+            var k;
+            if (a instanceof Array) return JSON.stringify(a) === JSON.stringify(b);
+            for (k in a) if (has(a, k) && a[k] !== b[k]) return false;
+            for (k in b) if (has(b, k) && !has(a, k)) return false;
+            return true;
+        }
+        function sameAll(a, b) { for (var i = 0; i < KEYS.length; i++) if (!same(a[KEYS[i]], b[KEYS[i]])) return false; return true; }
+        function setOf(l) { var r = {}, i; for (i = 0; i < l.length; i++) r[l[i]] = 1; return r; }
+        function mergeList(base, loc, rem) {
+            var out, sb, sl, sr, i;
+            if (base && same(loc, base)) return rem;
+            if (base && same(rem, base)) return loc;
+            sl = setOf(loc); sr = setOf(rem); out = [];
+            if (!base) { // первая встреча: порядок общий, здешние добавки — в конец
+                out = rem.slice();
+                for (i = 0; i < loc.length; i++) if (!has(sr, loc[i])) out.push(loc[i]);
+                return out;
+            }
+            sb = setOf(base);
+            for (i = 0; i < loc.length; i++) if (has(sr, loc[i]) || !has(sb, loc[i])) out.push(loc[i]);
+            for (i = 0; i < rem.length; i++) if (!has(sl, rem[i]) && !has(sb, rem[i])) out.push(rem[i]);
+            return out;
+        }
+        function mergeMap(base, loc, rem) {
+            var out = {}, all = {}, k, src;
+            for (k in loc) if (has(loc, k)) all[k] = 1;
+            for (k in rem) if (has(rem, k)) all[k] = 1;
+            for (k in all) {
+                if (!base) src = has(rem, k) ? rem : loc;
+                else src = has(loc, k) === has(base, k) && loc[k] === base[k] ? rem : loc;
+                if (has(src, k)) out[k] = src[k];
+            }
+            return out;
+        }
+        function merge(base, loc, rem) {
+            var r = {}, i, k;
+            for (i = 0; i < KEYS.length; i++) { k = KEYS[i]; r[k] = (isMap(k) ? mergeMap : mergeList)(base && base[k], loc[k], rem[k]); }
+            return r;
+        }
+        /** Ключ считается около секунды — один раз на ссылку. */
+        function secret(pl) {
+            var s = Store.get("synckey." + pl.id, null);
+            if (!s || s.u !== pl.url) { s = Code.derive(pl.url, "veeiptv-sync-v1"); s.u = pl.url; Store.set("synckey." + pl.id, s); }
+            return s;
+        }
+        function later(id, ms) {
+            clearTimeout(timers[id]);
+            timers[id] = setTimeout(function () { var pl = playlistById(id); if (pl) run(pl, refresh(id)); }, ms);
+        }
+        function refresh(id) { return function (err, changed) { if (changed && id === currentId()) replaceMenu(); }; }
+        /** Забрать общие настройки, слить со здешними и записать. cb(ошибка, изменились ли здешние). */
+        function run(pl, cb) {
+            var s;
+            if (!on()) return cb(null, false);
+            if (running) return setTimeout(function () { run(pl, cb); }, 300);
+            running = true;
+            function fin(err, changed) {
+                running = false;
+                st[pl.id] = { err: err, at: new Date() };
+                if (err && playlistById(pl.id)) later(pl.id, 120000);
+                cb(err, !!changed);
+            }
+            try { s = secret(pl); } catch (e) { return fin(e.message); }
+            http(SYNC_URL + "/s/" + s.id + ".json", 8000, function (err, text) {
+                var rem = null, loc, base, res, changed, i, k, good = true;
+                if (err) return fin(err);
+                try { text = JSON.parse(text); if (text !== null) rem = clean(Code.open(s.key, text)); } catch (e) { return fin("настройки не прочитались"); }
+                if (!playlistById(pl.id)) return fin(null); // плейлист тем временем удалили
+                loc = local(pl.id);
+                if (!rem && sameAll(loc, clean(null))) return fin(null);
+                base = Store.get("syncbase." + pl.id, null);
+                base = rem && base && base.id === s.id ? clean(base.d) : null;
+                res = rem ? merge(base, loc, rem) : loc;
+                changed = !sameAll(res, loc);
+                if (changed) {
+                    quiet = true;
+                    for (i = 0; i < KEYS.length; i++) { k = KEYS[i]; if (!same(res[k], loc[k])) good = Store.set(k + "." + pl.id, res[k]) && good; }
+                    quiet = false;
+                    if (!good) return fin("нет места в памяти телевизора");
+                }
+                if (rem) Store.set("syncbase." + pl.id, { id: s.id, d: rem });
+                if (rem && sameAll(res, rem)) return fin(null, changed);
+                http(SYNC_URL + "/s/" + s.id + ".json", 15000, function (err2) {
+                    if (!err2) Store.set("syncbase." + pl.id, { id: s.id, d: res });
+                    fin(err2, changed);
+                }, JSON.stringify(Code.seal(s.key, res)));
+            });
+        }
+        return {
+            on: on, run: run,
+            /** Store.set сообщает о каждой записи: поменялось избранное или скрытое — через 3 с отправить. */
+            touch: function (k) {
+                var m = quiet || !on() ? null : /^(?:fav|favg|hg|hc)\.(.+)$/.exec(k);
+                if (m) later(m[1], 3000);
+            },
+            /** Меню открыто: не чаще раза в минуту проверить, не изменилось ли что на другом устройстве. */
+            pull: function () {
+                var id = currentId(), t = new Date().getTime();
+                if (!on() || !id || t - (pulled[id] || 0) < 60000) return;
+                pulled[id] = t;
+                later(id, 800);
+            },
+            forget: function (id) { clearTimeout(timers[id]); Store.del("synckey." + id); Store.del("syncbase." + id); },
+            label: function () {
+                var s = st[currentId()], m;
+                if (!s) return "";
+                if (s.err) return "не сохранено";
+                m = s.at.getMinutes();
+                return "сохранено в " + s.at.getHours() + ":" + (m < 10 ? "0" : "") + m;
+            }
+        };
+    })();
 
     /* ---------------------------- Разбор M3U ------------------------------ */
     var ATTR = /([A-Za-z0-9_-]+)\s*=\s*"([^"]*)"/g;
@@ -828,6 +987,7 @@
                 ]
             };
         }
+        Sync.pull();
         if (PL) {
             vis = visible(); hg = hiddenGroups(); f = favs().length;
             for (i = 0; i < vis.length; i++) cnt[PL.channels[vis[i]].g] = (cnt[PL.channels[vis[i]].g] || 0) + 1;
@@ -845,7 +1005,20 @@
         if (!EFIR_APP) m.push({ icon: "playlist-play", label: "Плейлисты", extensionLabel: esc(cur.name), data: req("pls") });
         m.push({ icon: "settings", label: "Настройки", data: req("settings") });
         if (!PL) m.unshift({ icon: "error", label: "Плейлист не загружен", data: errorContent(loadError || "нет связи") });
+        for (i = 0; i < m.length; i++) if (typeof m[i].data === "string") m[i].id = menuItemId(m[i].data);
         return { logo: BASE + "img/logo.png" + IMGV, logoSize: "large", headline: EFIR_APP ? APP_NAME : esc(cur.name), extension: CLOCK, flag: EFIR_APP ? "efirtv" : "iptv", background: BG, style: "flat-separator", menu: m };
+    }
+
+    /**
+     * Обновить меню на месте. reload:menu не действует на меню, с которым MSX запущен (оно передано
+     * данными, а не адресом), поэтому replace — он работает всегда. Выделение остаётся на том же пункте.
+     */
+    var menuAt = null; // раздел меню, открытый последним
+    function menuItemId(data) { return "m-" + data.replace(/^request:interaction:|@.*$/g, "").replace(/\W/g, "-"); }
+    function replaceMenu() {
+        var m = menu().menu, focus = "item:default", i;
+        for (i = 0; i < m.length; i++) if (menuAt && m[i].id === menuItemId(menuAt)) focus = m[i].id;
+        act("replace:menu:" + (EFIR_APP ? "efirtv" : "iptv") + ":" + req("menu") + ">" + focus);
     }
 
     /* ------------------ Телегид избранного (msx/guide.html) ---------------- */
@@ -1072,10 +1245,13 @@
                 { id: "clock", icon: "schedule", label: "Часы на экране плеера", extensionLabel: clockOn() ? "вкл" : "выкл", action: "interaction:commit", data: { a: "clock" } },
                 { id: "clockpos", icon: "open-with", label: "Где показывать часы", extensionLabel: CLOCK_NAMES[clockPos()], action: "interaction:commit", data: { a: "clockpos" } },
                 { id: "player", icon: "smart-display", label: "Видеоплеер", extensionLabel: PLAYER_NAMES[playerMode()], action: "interaction:commit", data: { a: "player" } },
+            ].concat(Sync.on() && PL ? [
+                { id: "sync", icon: "cloud-done", label: "Настройки на всех устройствах", extensionLabel: Sync.label(), action: "interaction:commit", data: { a: "sync" } }
+            ] : [], [
                 { icon: "refresh", label: EFIR_APP ? "Обновить список каналов" : "Обновить плейлист", action: "interaction:commit", data: { a: "plreload" } },
                 { icon: "event-note", label: "Обновить программу передач", action: "interaction:commit", data: { a: "epgreload" } },
                 { icon: "help-outline", label: "О программе", action: "content:" + req("about") }
-            ]
+            ])
         };
     }
     /** Настройки → Редактировать избранное: OK на канале — ввести новый номер. */
@@ -1390,12 +1566,16 @@
         Store.set("cur", pl.id);
         // Избранное — первым: кэш плейлиста большой и может упереться в лимит хранилища.
         var favOk = !favList.length || Store.set("fav." + pl.id, favList);
+        // Настройки с других устройств — тоже до кэша; нет связи — плейлист всё равно откроется.
+        if (Sync.on()) info("Загрузка настроек…");
+        Sync.run(pl, function (err, changed) {
         // Не влез новый кэш — у уже добавленного плейлиста остаётся прежний (не пустой).
         if (!Store.set("raw." + pl.id, text) && !found) Store.del("raw." + pl.id);
         setPlaylist(pl.id, text);
         ok((found ? "Плейлист обновлён: " : "Плейлист добавлен: ") + PL.channels.length + " каналов" +
-            (favList.length ? (favOk ? ", избранное: " + favList.length : ", избранное НЕ сохранено (нет места)") : "") + (found ? "" : ". Переименовать — в «Плейлисты»"));
-        act("reload:menu");
+            (changed ? ", настройки загружены" : "") + (favList.length ? (favOk ? ", избранное: " + favList.length : ", избранное НЕ сохранено (нет места)") : "") + (found ? "" : ". Переименовать — в «Плейлисты»"));
+        replaceMenu();
+        });
     }
     /** «Или ввести код»: код → файл msx/codes/<id>.txt → название и ссылка (+ копия плейлиста). */
     function codeSubmit(code) {
@@ -1510,6 +1690,7 @@
                 for (i = 0; i < list.length; i++) if (list[i].id === d.id) { list.splice(i, 1); break; }
                 savePlaylists(list);
                 Store.del("raw." + d.id);
+                Sync.forget(d.id);
                 if (Store.get("cur", null) === d.id) { Store.del("cur"); PL = null; }
                 ok("Плейлист удалён");
                 act("[back|reload:menu]");
@@ -1539,6 +1720,17 @@
                 Store.set("clockpos", on);
                 act("update:content:clockpos", { extensionLabel: CLOCK_NAMES[on] });
                 ok("Часы: " + CLOCK_NAMES[on]);
+                break;
+            case "sync":
+                ch = playlistById(currentId());
+                if (!ch) break;
+                info("Сверка настроек…");
+                Sync.run(ch, function (err, changed) {
+                    act("update:content:sync", { extensionLabel: Sync.label() });
+                    if (err) warn("Настройки не сохранены: " + err);
+                    else ok(changed ? "Загружены изменения с другого устройства" : "Избранное, номера и скрытые каналы сохранены");
+                    if (changed) replaceMenu();
+                });
                 break;
             case "epgreload":
                 Epg.index = null; Epg.now = null; Epg.full = {}; Epg.fullOrder = [];
@@ -1615,6 +1807,7 @@
         this.handleRequest = function (dataId, data, reply) {
             var parts = String(dataId).split("."), kind = parts[0];
             if (kind === "list") lastList = dataId;
+            if (kind === "list" || kind === "pls" || kind === "settings" || kind === "guidepage" || kind === "kbd") menuAt = dataId;
             // Ушли в меню на другой пункт — вернутся в избранное, и снова откроются «Все каналы».
             if (dataId !== "list.fav" && /^(list|kbd|pls|settings|about|guidepage)$/.test(kind)) favOpen = FAV_ALL;
             // Ушли из программы передач в другой раздел — ▲ из плеера снова ведёт в меню, а не в телегид.

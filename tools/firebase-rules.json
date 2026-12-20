@@ -1,0 +1,13 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "s": {
+      "$id": {
+        ".read": "$id.matches(/^[0-9a-f]{32}$/)",
+        ".write": "$id.matches(/^[0-9a-f]{32}$/) && newData.exists()",
+        ".validate": "newData.isString() && newData.val().length < 1000000"
+      }
+    }
+  }
+}
