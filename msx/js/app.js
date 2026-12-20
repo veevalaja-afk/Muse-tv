@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.12.0";
+    var VERSION = "0.13.0";
     var BASE = window.location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");
     var SELF = window.location.href.replace(/[?#].*$/, ""); // plugin.html (или тестовая копия)
     /* Оформление как в Android-версии: тёмно-синий фон, карточки #262E42, акцент красный. */
@@ -410,6 +410,7 @@
     }
     /** Папки показываем, если избранных больше FAV_FLAT и они из разных категорий; иначе — один список. */
     var FAV_FLAT = 10;
+    var FAV_ALL = -2; // папка «Все каналы»: всё избранное одним списком
     function favUseFolders(ff) { var n = 0, k; for (k = 0; k < ff.length; k++) n += ff[k].ids.length; return ff.length > 1 && n > FAV_FLAT; }
     function favFolderOf(ff, i) { for (var k = 0; k < ff.length; k++) if (ff[k].ids.indexOf(i) >= 0) return ff[k]; return null; }
     /**
@@ -851,13 +852,13 @@
         if (key === "fav") {
             fl = favFolders();
             if (favUseFolders(fl)) {
-                for (i = 0; i < fl.length; i++) if (fl[i].g === favOpen) {
-                    q = channelList("★ " + esc(PL.groups[favOpen]), fl[i].ids, "", fl[i].from);
-                    // В конце списка (первым он перехватывал фокус по ►). Папка закрывается и сама — при уходе на другой пункт меню.
-                    q.items.push({ title: "{ico:arrow-back} Все папки избранного", titleFooter: "", action: "interaction:commit", data: { a: "favopen", g: -1 } });
-                    return q;
-                }
-                return favFoldersContent(fl);
+                q = null;
+                if (favOpen === FAV_ALL) q = channelList("★ Все каналы", favIds());
+                else for (i = 0; i < fl.length; i++) if (fl[i].g === favOpen) q = channelList("★ " + esc(PL.groups[favOpen]), fl[i].ids, "", fl[i].from);
+                if (!q) return favFoldersContent(fl);
+                // В конце списка (первым он перехватывал фокус по ►). Папка закрывается и сама — при уходе на другой пункт меню.
+                q.items.push({ title: "{ico:arrow-back} Все папки избранного", titleFooter: "", action: "interaction:commit", data: { a: "favopen", g: -1 } });
+                return q;
             }
             return channelList("Избранное", favIds(), "Избранное пусто: в программе канала — «В избранное»");
         }
@@ -1047,7 +1048,12 @@
     }
     /** Избранное с папками: список категорий, где есть избранные каналы. */
     function favFoldersContent(ff) {
-        var last = Store.get(per("last"), null), li = last ? indexByUrl(last) : -1, items = [], k;
+        var last = Store.get(per("last"), null), li = last ? indexByUrl(last) : -1, items = [], k, n = favIds().length;
+        items.push({
+            icon: "apps", label: "Все каналы",
+            extensionLabel: n + "  {col:msx-white-soft}№ 1–" + n + "{col}",
+            action: "interaction:commit", data: { a: "favopen", g: FAV_ALL }
+        });
         for (k = 0; k < ff.length; k++) {
             items.push({
                 icon: "star", label: esc(PL.groups[ff[k].g]),
@@ -1351,7 +1357,7 @@
                 ok(on ? "Добавлено в избранное" : "Убрано из избранного");
                 act("reload:menu");
                 break;
-            case "favopen": // папка избранного в правой части меню (g = -1 — снова список папок)
+            case "favopen": // папка избранного в правой части меню (g = -1 — снова список папок, FAV_ALL — все каналы)
                 favOpen = d.g;
                 act("reload:content");
                 break;
