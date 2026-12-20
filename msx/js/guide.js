@@ -4,6 +4,7 @@
  *
  * Пульт: ◄ ► — передачи по времени, ▲ ▼ — каналы, ▲ с первой строки — кнопки «Папка» и «День»,
  * OK — смотреть (эфир или запись из архива), «Назад» — закрыть.
+ * Открыт ▼ из эфира — этот канал идёт окошком справа вверху (D.win), «Назад» снова включает его на весь экран.
  *
  * Список каналов даёт app.js (запрос «guide»), программу каждого канала берём из epg/c/<id>.json —
  * только для видимых строк. Запуск — сообщением «guide.<канал>.<начало передачи, мин | 0>».
@@ -241,7 +242,7 @@
         e.preventDefault(); e.stopPropagation();
         if (BACK[c]) {
             if (mode === "pick") return closePick("head");
-            return act("interaction:commit:message:bgexit");
+            return act("interaction:commit:message:" + (D && D.win ? "gback" : "bgexit"));
         }
         if (!D) return;
         // Нажатие, которым открыли телегид, ещё может повторяться.
@@ -277,12 +278,35 @@
         act("key:code:" + c); // громкость и прочее — MSX
     }
 
+    /* ------------------------------ Окошко эфира ---------------------------- */
+    var hls = null;
+    function startWin(url) {
+        var v = $("wv");
+        document.body.className = "win";
+        try {
+            if (window.Hls && Hls.isSupported()) {
+                hls = new Hls({ maxBufferLength: 10 });
+                hls.loadSource(url); hls.attachMedia(v);
+                // Не пошло через hls.js — встроенным плеером телевизора (как в video.js).
+                hls.on(Hls.Events.ERROR, function (ev, d) { if (d && d.fatal) { stopWin(); try { v.src = url; v.play(); } catch (e) { } } });
+            } else v.src = url;
+            v.play();
+        } catch (e) { stopWin(); }
+    }
+    function stopWin() {
+        var v = $("wv");
+        try { if (hls) hls.destroy(); } catch (e) { }
+        hls = null;
+        try { v.pause(); v.removeAttribute("src"); v.load(); } catch (e) { }
+    }
+
     /* ------------------------------ Плагин MSX ----------------------------- */
     function start(data) {
         var k;
         if (data && data.response) data = data.response; // MSX заворачивает ответ
         if (!data || data.error || !data.rows) return text("", "Программа передач не открылась", data && data.error, "Назад — закрыть");
         D = data; selTime = data.at || nowMin(); winStart = floor30(selTime - 30);
+        if (data.win) startWin(data.win);
         setGroup(0);
         for (k = 0; k < rows.length; k++) if (rows[k].i === data.sel) selRow = k;
         first = selRow - 2; showRow(); draw(); need();
@@ -306,7 +330,7 @@
             if (m === "pl") act("player:hide");
             if (m === "fg" || m === "pl") grab();
         };
-        this.dispose = function () { };
+        this.dispose = function () { stopWin(); };
         this.play = function () { }; this.pause = function () { }; this.stop = function () { };
         this.getDuration = function () { return 0; };
         this.getPosition = function () { return 0; };

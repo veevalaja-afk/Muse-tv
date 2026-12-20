@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.19.0";
+    var VERSION = "0.20.0";
     var BASE = window.location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");
     var SELF = window.location.href.replace(/[?#].*$/, ""); // plugin.html (или тестовая копия)
     /* Оформление как в Android-версии: тёмно-синий фон, карточки #262E42, акцент красный. */
@@ -925,6 +925,35 @@
         }
         if (!start) return;
         if (!/^(video|audio):/.test(start.action)) return act(start.action, start.data); // VLC и т.п.
+        sendPlaylist(items);
+    }
+    /** Плейлист в плеер; запоминаем его — «Назад» из телегида (▼) снова включит канал среди тех же соседей. */
+    var lastItems = null;
+    function sendPlaylist(items) {
+        guideWin = -1;
+        lastItems = items;
+        act("playlist:data", { items: items });
+    }
+    function itemCh(it) {
+        var m = /play\.(\d+)@/.exec(it.action || "");
+        return m ? parseInt(m[1], 10) : it.properties ? parseInt(it.properties["iptv:ch"], 10) : -1;
+    }
+    /** Снова эфир канала i (после телегида с окошком). */
+    function replayLive(i) {
+        var ch = PL && PL.channels[i], items = [], k, it, cur = null, src;
+        if (!ch) return;
+        function full(t) {
+            return setPlay({ title: t.title, playerLabel: t.playerLabel, image: t.image, icon: t.icon, properties: liveProps(ch, i), focus: true }, ch.u, ch, liveLine(ch));
+        }
+        for (k = 0; lastItems && k < lastItems.length; k++) {
+            src = lastItems[k];
+            if (itemCh(src) === i && !cur) { cur = full(src); items.push(cur); continue; }
+            it = {}; for (var key in src) if (src.hasOwnProperty(key) && key !== "focus") it[key] = src[key];
+            items.push(it);
+        }
+        if (!cur) items = [cur = full({ title: esc(ch.n), playerLabel: esc(ch.n) })];
+        if (!/^(video|audio):/.test(cur.action)) return act(cur.action, cur.data);
+        lastItems = items;
         act("playlist:data", { items: items });
     }
     /** Пункт для плеера из карточки списка: кнопки плеера и ссылка — по свежей программе. */
@@ -1083,6 +1112,7 @@
     /* ------------------ Телегид избранного (msx/guide.html) ---------------- */
     var guideFrom = null;   // канал запущен из телегида: { i: канал, at: начало записи или 0 } — ▲ вернёт туда
     var guideOn = false, guideOffAt = 0;
+    var guideWin = -1;      // телегид открыт ▼ из эфира этого канала: он идёт окошком, «Назад» — снова на весь экран
     /** Страница пункта меню: переход на неё (► или OK) сразу открывает телегид. */
     function guidePage() {
         if (!PL) return errorContent(loadError || "Плейлист не загружен");
@@ -1103,8 +1133,9 @@
             }] }]
         };
     }
-    function openGuide() {
+    function openGuide(win) {
         guideOn = true;
+        guideWin = win >= 0 ? win : -1;
         act("video:plugin:" + BASE + "guide.html?app=" + encodeURIComponent(SELF), {
             label: "Программа передач",
             properties: {
@@ -1123,8 +1154,16 @@
         }
         groups = [{ g: null, n: "Все каналы", c: ids.length }];
         if (favUseFolders(ff)) for (k = 0; k < ff.length; k++) groups.push({ g: ff[k].g, n: PL.groups[ff[k].g], c: ff[k].ids.length });
-        k = last ? indexByUrl(last) : -1;
-        return { epg: EPG, rows: rows, groups: groups, sel: k, at: guideFrom && guideFrom.i === k ? guideFrom.at : 0 };
+        k = guideWin >= 0 ? guideWin : last ? indexByUrl(last) : -1;
+        return { epg: EPG, rows: rows, groups: groups, sel: k, at: guideWin < 0 && guideFrom && guideFrom.i === k ? guideFrom.at : 0, win: winUrl(guideWin) };
+    }
+    /** Ссылка для окошка в телегиде: эфир канала, который браузер может открыть сам. */
+    function winUrl(i) {
+        var ch = PL && i >= 0 && PL.channels[i], all, k;
+        if (!ch) return null;
+        all = [ch.u].concat(ch.x || []);
+        for (k = 0; k < all.length; k++) if (!webBlocked(all[k])) return all[k];
+        return null;
     }
     /** OK в телегиде: эфир (at = 0) или запись передачи, начавшейся в at. ◄ ► в эфире — каналы избранного. */
     function playFromGuide(i, at) {
@@ -1144,7 +1183,7 @@
             if (!/^(video|audio):/.test(cur.action)) return act(cur.action, cur.data); // VLC и т.п.
             guideFrom = { i: i, at: p ? p[0] : 0 };
             guideOn = false;
-            act("playlist:data", { items: items });
+            sendPlaylist(items);
         }
         if (!at) return start(null);
         Epg.loadFull(ch, function (list) {
@@ -1839,7 +1878,18 @@
             if (m) return command({ a: "hidech", i: parseInt(m[1], 10), p: 1 });
             m = /^guide\.(\d+)\.(\d+)$/.exec(data && typeof data.message === "string" ? data.message : "");
             if (m) return playFromGuide(parseInt(m[1], 10), parseInt(m[2], 10));
-            if (data && data.message === "keep" && guideFrom) { playingCh = -1; return openGuide(); } // ▲ — обратно в телегид
+            // ▲ на канале из телегида — обратно в телегид; ▼ в эфире — телегид. Эфир идёт в нём окошком.
+            if (data && ((data.message === "keep" && guideFrom) || data.message === "down")) {
+                var w = playingCh;
+                playingCh = -1;
+                return openGuide(w);
+            }
+            // «Назад» в телегиде с окошком — канал снова на весь экран.
+            if (data && data.message === "gback") {
+                guideOn = false; guideOffAt = new Date().getTime();
+                if (guideWin >= 0) { var g = guideWin; guideWin = -1; return replayLive(g); }
+                return act("player:eject");
+            }
             if (data && data.message === "keep") {
                 // ▲ (видеоплагин): меню поверх канала — канал играет дальше (MSX показывает его окошком),
                 // выделена категория или избранное, откуда он запущен; ◄ ► и OK — как обычно.

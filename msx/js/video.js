@@ -421,7 +421,8 @@ var RemoteKeys = (function () {
             case 37: act(arc ? "player:seek:-60" : "player:prev"); return;
             case 39: act(arc ? "player:seek:+60" : "player:next"); return;
             case 38: release(); act("interaction:commit:message:keep"); return; // остановить канал и вернуться в меню категории
-            case 40: // программа передач канала — поверх панели плеера: закроют программу, панель скроется — придёт «fg»
+            case 40: // эфир — телегид с окошком канала; запись — программа канала поверх панели плеера
+                if (!arc) { release(); act("interaction:commit:message:down"); return; }
                 release(); act("player:show");
                 setTimeout(function () { act("player:button:content:execute"); }, 300);
                 return;

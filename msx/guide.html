@@ -40,11 +40,18 @@
                 background: #1B2233; border: 0.15rem solid #4A5470; border-radius: 0.6rem; }
         #pick div { padding: 0 1.6rem; line-height: 3.9rem; }
         #pick div.sel { background: #2D6CDF; }
+        /* ▼ из эфира: канал идёт окошком справа вверху */
+        #win { display: none; position: absolute; right: 3.6rem; top: 1.6rem; width: 22rem; height: 12.4rem; background: #000; border-radius: 0.4rem; overflow: hidden; }
+        #win video { width: 100%; height: 100%; background: #000; }
+        body.win #win { display: block; }
+        body.win #det { right: 27rem; }
+        body.win #clock { right: 27rem; top: 11.4rem; font-size: 1.6rem; }
         #toast { display: none; position: absolute; left: 50%; bottom: 3rem; width: 50rem; margin-left: -25rem; padding: 1rem 0; z-index: 6;
                  text-align: center; background: #000; border: 0.1rem solid #4A5470; border-radius: 0.6rem; }
     </style>
     <script type="text/javascript" src="js/lib/tvx-plugin.min.js?v=0.0.79"></script>
     <script type="text/javascript">if (typeof TVXPluginTools === "undefined") { document.write('<script type="text/javascript" src="//msx.benzac.de/js/tvx-plugin.min.js"><\/script>'); }</script>
+    <script type="text/javascript" src="js/lib/hls-1.7.4.min.js"></script>
     <script type="text/javascript">
         document.write('<script type="text/javascript" src="js/guide.js?t=' + Math.floor(new Date().getTime() / 300000) + '"><\/script>');
     </script>
@@ -54,6 +61,7 @@
     <div id="clock"></div>
     <div id="head"><div id="bgroup" class="btn one"></div><div id="bday" class="btn one"></div><div id="hint" class="one"></div></div>
     <div id="grid"><div id="ruler"></div><div id="rows"></div><div id="nowbox"><div id="now"></div></div></div>
+    <div id="win"><video id="wv" playsinline="playsinline"></video></div>
     <div id="pick"></div>
     <div id="toast"></div>
 </body>
