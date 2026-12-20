@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.13.0";
+    var VERSION = "0.14.0";
     var BASE = window.location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");
     var SELF = window.location.href.replace(/[?#].*$/, ""); // plugin.html (или тестовая копия)
     /* Оформление как в Android-версии: тёмно-синий фон, карточки #262E42, акцент красный. */
@@ -856,7 +856,7 @@
                 if (favOpen === FAV_ALL) q = channelList("★ Все каналы", favIds());
                 else for (i = 0; i < fl.length; i++) if (fl[i].g === favOpen) q = channelList("★ " + esc(PL.groups[favOpen]), fl[i].ids, "", fl[i].from);
                 if (!q) return favFoldersContent(fl);
-                // В конце списка (первым он перехватывал фокус по ►). Папка закрывается и сама — при уходе на другой пункт меню.
+                // В конце списка (первым он перехватывал фокус по ►). При уходе на другой пункт меню снова открываются «Все каналы».
                 q.items.push({ title: "{ico:arrow-back} Все папки избранного", titleFooter: "", action: "interaction:commit", data: { a: "favopen", g: -1 } });
                 return q;
             }
@@ -1463,7 +1463,7 @@
     var keepUntil = 0; // ▲ — следующий уход плеера в фон не останавливает видео
     var playingCh = -1; // канал, который играет (в том числе фоном после ▲)
     var overOpen = false; // открыто меню поверх плеера (▲); «fg» от видеоплагина — снова только видео
-    var favOpen = -1; // открытая папка избранного (категория); сбрасывается, когда открывают другой список
+    var favOpen = FAV_ALL; // что открыто в избранном: все каналы (по умолчанию), папка-категория или -1 — список папок
     function Handler() {
         this.init = function () { };
         this.ready = function () { };
@@ -1507,8 +1507,8 @@
         this.handleRequest = function (dataId, data, reply) {
             var parts = String(dataId).split("."), kind = parts[0];
             if (kind === "list") lastList = dataId;
-            // Ушли в меню на другой пункт — папка избранного закрывается (вернутся — снова список папок).
-            if (dataId !== "list.fav" && /^(list|kbd|pls|settings|about)$/.test(kind)) favOpen = -1;
+            // Ушли в меню на другой пункт — вернутся в избранное, и снова откроются «Все каналы».
+            if (dataId !== "list.fav" && /^(list|kbd|pls|settings|about)$/.test(kind)) favOpen = FAV_ALL;
             // Свой фон у каждого экрана (у панелей MSX его не показывает).
             function callback(r) { if (r && !r.background) r.background = BG; reply(r); }
             /**
