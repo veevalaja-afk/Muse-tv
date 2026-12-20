@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.16.0";
+    var VERSION = "0.17.0";
     var BASE = window.location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");
     var SELF = window.location.href.replace(/[?#].*$/, ""); // plugin.html (или тестовая копия)
     /* Оформление как в Android-версии: тёмно-синий фон, карточки #262E42, акцент красный. */
@@ -707,6 +707,7 @@
         overOpen = false;
         // Этот канал уже играет фоном — просто вернуть его на весь экран.
         if (i === playingCh && !fromOver) return act("player:show");
+        guideFrom = null;
         for (k = 0; k < shownList.length; k++) {
             src = shownList[k];
             if (!/^c\d+$/.test(src.id || "")) continue;
@@ -833,6 +834,7 @@
             if (f) m.push({ icon: "star", label: "Избранное", extensionLabel: String(f), data: req("list.fav") });
             // Поиск — сразу после избранного (без избранного — первым).
             m.push({ icon: "search", label: "Поиск", data: req("kbd.search") });
+            m.push({ icon: "event-note", label: "Программа передач", data: req("guidepage") });
             m.push({ type: "separator", label: "Категории" });
             for (i = 0; i < PL.groups.length; i++) {
                 if (!cnt[i] || hg.indexOf(PL.groups[i]) >= 0) continue;
@@ -844,6 +846,79 @@
         m.push({ icon: "settings", label: "Настройки", data: req("settings") });
         if (!PL) m.unshift({ icon: "error", label: "Плейлист не загружен", data: errorContent(loadError || "нет связи") });
         return { logo: BASE + "img/logo.png" + IMGV, logoSize: "large", headline: EFIR_APP ? APP_NAME : esc(cur.name), extension: CLOCK, flag: EFIR_APP ? "efirtv" : "iptv", background: BG, style: "flat-separator", menu: m };
+    }
+
+    /* ------------------ Телегид избранного (msx/guide.html) ---------------- */
+    var guideFrom = null;   // канал запущен из телегида: { i: канал, at: начало записи или 0 } — ▲ вернёт туда
+    var guideOn = false, guideOffAt = 0;
+    /** Страница пункта меню: переход на неё (► или OK) сразу открывает телегид. */
+    function guidePage() {
+        if (!PL) return errorContent(loadError || "Плейлист не загружен");
+        if (!favIds().length) return {
+            type: "list", headline: "Программа передач", extension: CLOCK, cache: false, template: { type: "control", layout: "0,0,12,1" },
+            items: [{ icon: "info", label: "Здесь программа каналов из избранного. Добавить: долгое OK на канале в списке" }]
+        };
+        return {
+            type: "pages", headline: "Программа передач", extension: CLOCK, cache: false,
+            pages: [{ items: [{
+                type: "button", layout: "0,0,7,1", label: "{ico:event-note} Открыть программу",
+                action: "interaction:commit", data: { a: "guide" },
+                selection: { action: "interaction:commit", data: { a: "guide", s: 1 } }
+            }, {
+                type: "space", layout: "0,1,7,4",
+                text: "{col:msx-white}◄ ►{col} — передачи{br}{col:msx-white}▲ ▼{col} — каналы избранного{br}{col:msx-white}OK{col} — смотреть эфир или запись из архива{br}" +
+                    "{col:msx-white}▲{col} с первой строки — папка и день{br}{col:msx-white}Назад{col} — закрыть{br}{br}▲ при просмотре канала из программы возвращает в неё."
+            }] }]
+        };
+    }
+    function openGuide() {
+        guideOn = true;
+        act("video:plugin:" + BASE + "guide.html?app=" + encodeURIComponent(SELF), {
+            label: "Программа передач",
+            properties: {
+                "control:timeout": "1", "progress:display": "false",
+                "trigger:background": "interaction:commit:message:bgexit",
+                "trigger:foreground": "player:commit:message:fg", "trigger:player": "player:commit:message:pl"
+            }
+        });
+    }
+    /** Данные телегида: каналы избранного, папки, на какой канал и время встать. */
+    function guideData() {
+        var ids = favIds(), map = favGroupMap(), ff = favFolders(), last = Store.get(per("last"), null), rows = [], groups, k, ch;
+        for (k = 0; k < ids.length; k++) {
+            ch = PL.channels[ids[k]];
+            rows.push({ i: ids[k], num: k + 1, n: ch.n, e: ch.e || null, sh: ch.sh || 0, a: ch.a || 0, o: oldest(ch), g: favFolder(ids[k], map) });
+        }
+        groups = [{ g: null, n: "Все каналы", c: ids.length }];
+        if (favUseFolders(ff)) for (k = 0; k < ff.length; k++) groups.push({ g: ff[k].g, n: PL.groups[ff[k].g], c: ff[k].ids.length });
+        k = last ? indexByUrl(last) : -1;
+        return { epg: EPG, rows: rows, groups: groups, sel: k, at: guideFrom && guideFrom.i === k ? guideFrom.at : 0 };
+    }
+    /** OK в телегиде: эфир (at = 0) или запись передачи, начавшейся в at. ◄ ► в эфире — каналы избранного. */
+    function playFromGuide(i, at) {
+        var ch = PL && PL.channels[i];
+        if (!ch) return;
+        function start(p) {
+            var ids = favIds(), items = [], k, src, it, cur = null;
+            for (k = 0; k < ids.length; k++) {
+                src = channelItem(ids[k], k + 1);
+                if (ids[k] !== i) { items.push(lazyItem(src)); continue; }
+                if (p) it = setPlay({ title: src.title, playerLabel: esc(ch.n) + " — " + esc(p[2]), image: src.image, icon: src.icon, properties: archiveProps(ch, i, p) },
+                    archiveUrl(ch, p[0], p[1]), ch, { ts: p[0], te: p[0] + p[1] });
+                else it = playItem(src);
+                it.focus = true; cur = it; items.push(it);
+            }
+            if (!cur) return;
+            if (!/^(video|audio):/.test(cur.action)) return act(cur.action, cur.data); // VLC и т.п.
+            guideFrom = { i: i, at: p ? p[0] : 0 };
+            guideOn = false;
+            act("playlist:data", { items: items });
+        }
+        if (!at) return start(null);
+        Epg.loadFull(ch, function (list) {
+            var k = list ? progAt(list, at) : -1;
+            if (k >= 0) start(list[k]); else warn("Запись не найдена в программе передач");
+        });
     }
 
     function listContent(key) {
@@ -1125,7 +1200,7 @@
                 items: [{
                     type: "default", layout: "0,0,12,5", color: "msx-glass", headline: "Управление",
                     text: [
-                        "{ico:menu} Меню слева: избранное, поиск, категории, " + (EFIR_APP ? "" : "плейлисты, ") + "настройки.{br}",
+                        "{ico:menu} Меню слева: избранное, поиск, программа передач избранных каналов, категории, " + (EFIR_APP ? "" : "плейлисты, ") + "настройки.{br}",
                         "{ico:live-tv} OK на канале — смотреть. В списке каналов: долгое OK — добавить / убрать из избранного.{br}В плеере: ◄ ► — соседние каналы, ▲ — список, ▼ — программа, цифры — номер канала, OK — панель,{br}",
                         "{ico:event-note} кнопка «программа» в панели — передачи по дням: ● эфир, {ico:history} запись, {ico:schedule} будущая.{br}",
                         "{ico:star} Избранное — кнопка ★ в панели плеера или в программе канала; номера — Настройки → «Редактировать избранное». Категории скрываются в настройках.{br}",
@@ -1364,6 +1439,11 @@
                 ok(on ? "Канал будет открываться в VLC" : "Канал будет открываться в обычном плеере");
                 act("reload:menu");
                 break;
+            case "guide":
+                // s — выделение само пришло на кнопку; сразу после закрытия телегида не открываем его снова.
+                if (d.s && (guideOn || new Date().getTime() - guideOffAt < 1200)) break;
+                openGuide();
+                break;
             case "ok":
                 if (PL && PL.channels[d.i]) okPress(d.i);
                 break;
@@ -1499,6 +1579,9 @@
             if (m) return command({ a: "fav", i: parseInt(m[1], 10), p: 1 });
             m = /^hide\.(\d+)$/.exec(data && typeof data.message === "string" ? data.message : "");
             if (m) return command({ a: "hidech", i: parseInt(m[1], 10), p: 1 });
+            m = /^guide\.(\d+)\.(\d+)$/.exec(data && typeof data.message === "string" ? data.message : "");
+            if (m) return playFromGuide(parseInt(m[1], 10), parseInt(m[2], 10));
+            if (data && data.message === "keep" && guideFrom) { playingCh = -1; return openGuide(); } // ▲ — обратно в телегид
             if (data && data.message === "keep") {
                 // ▲ (видеоплагин): остановить канал и вернуться в меню — там выделена категория,
                 // откуда канал запущен; ◄ ► и OK — как обычно. Меню поверх играющего плеера
@@ -1511,6 +1594,7 @@
                 return;
             }
             if (data && data.message === "bgexit") {
+                guideOn = false; guideOffAt = new Date().getTime();
                 if (new Date().getTime() < keepUntil) keepUntil = 0; else { playingCh = -1; overOpen = false; act("player:eject"); }
                 return;
             }
@@ -1532,7 +1616,9 @@
             var parts = String(dataId).split("."), kind = parts[0];
             if (kind === "list") lastList = dataId;
             // Ушли в меню на другой пункт — вернутся в избранное, и снова откроются «Все каналы».
-            if (dataId !== "list.fav" && /^(list|kbd|pls|settings|about)$/.test(kind)) favOpen = FAV_ALL;
+            if (dataId !== "list.fav" && /^(list|kbd|pls|settings|about|guidepage)$/.test(kind)) favOpen = FAV_ALL;
+            // Ушли из программы передач в другой раздел — ▲ из плеера снова ведёт в меню, а не в телегид.
+            if (/^(list|kbd|pls|settings|about)$/.test(kind)) guideFrom = null;
             // Свой фон у каждого экрана (у панелей MSX его не показывает).
             function callback(r) { if (r && !r.background) r.background = BG; reply(r); }
             /**
@@ -1575,6 +1661,13 @@
                         return loadPlaylist(false, function (err) {
                             loadError = err;
                             Epg.ensure(function () { epgPanel(parseInt(parts[1], 10), parseInt(parts[2], 10) || 0, callback); });
+                        });
+                    case "guidepage":
+                        return withPlaylist(guidePage);
+                    case "guide": // данные для guide.html (не экран — без фона)
+                        return loadPlaylist(false, function (err) {
+                            if (err || !PL) return reply({ error: err || "Плейлист не загружен" });
+                            Epg.ensure(function () { reply(guideData()); });
                         });
                     case "pls":
                         return callback(playlistsContent());

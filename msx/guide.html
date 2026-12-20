@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta name="referrer" content="no-referrer">
+    <title>Muse TV — программа передач</title>
+    <style>
+        /* 1rem = 1/54 высоты экрана (20px на 1080p); размеры — из телегида Android-плеера (1dp = 0.1rem) */
+        html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #0E1320; overflow: hidden; }
+        body { color: #fff; font-family: Roboto, sans-serif; font-size: 1.5rem; outline: none; }
+        .one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        #det { position: absolute; left: 3.6rem; right: 14rem; top: 2rem; height: 12.6rem; overflow: hidden; }
+        #dhead { color: #FFB300; font-size: 1.5rem; line-height: 2.2rem; }
+        #dtitle { font-size: 2.4rem; font-weight: bold; line-height: 3.2rem; }
+        #ddesc { color: #AEB6C8; font-size: 1.45rem; line-height: 2rem; max-height: 4rem; overflow: hidden; }
+        #dstat { color: #4FC3F7; font-size: 1.5rem; line-height: 2.4rem; }
+        #clock { position: absolute; right: 3.6rem; top: 2rem; font-size: 2.4rem; font-weight: bold; }
+        #head { position: absolute; left: 3.6rem; right: 3.6rem; top: 15rem; height: 3.4rem; line-height: 3.4rem; }
+        .btn { float: left; max-width: 36rem; margin-right: 1rem; padding: 0 1.6rem; background: #262E42; border-radius: 0.5rem; }
+        .btn.sel { background: #2D6CDF; }
+        #hint { margin-left: 1rem; color: #8891A6; font-size: 1.25rem; text-align: right; }
+        #grid { position: absolute; left: 3.6rem; right: 3.6rem; top: 19rem; height: 34.8rem; }
+        #ruler { position: absolute; left: 21.4rem; right: 0; top: 0; height: 2.6rem; overflow: hidden; }
+        #ruler span { position: absolute; top: 0; padding-left: 0.4rem; border-left: 1px solid rgba(255,255,255,0.45); color: #C8CEDB; font-size: 1.4rem; line-height: 2.4rem; }
+        .row { position: absolute; left: 0; right: 0; height: 4.6rem; }
+        .ch { position: absolute; left: 0; top: 0.3rem; bottom: 0.3rem; width: 21rem; box-sizing: border-box; padding: 0 0.8rem 0 1rem;
+              line-height: 4rem; background: #1B2233; border-radius: 0.4rem; }
+        .ch.sel { background: #35456E; font-weight: bold; }
+        .line { position: absolute; left: 21.4rem; right: 0; top: 0; bottom: 0; overflow: hidden; }
+        .p { position: absolute; top: 0.3rem; bottom: 0.3rem; box-sizing: border-box; padding: 0 0.6rem 0 0.8rem; line-height: 4rem;
+             background: #2A3550; border-radius: 0.4rem; }
+        .p.thin { padding: 0; }
+        .p b { color: #4FC3F7; font-weight: normal; }
+        .p.live { background: #35456E; }
+        .p.past { background: #1C2436; color: rgba(255,255,255,0.45); }
+        .p.sel, .p.sel b { background: #2D6CDF; color: #fff; }
+        #nowbox { position: absolute; left: 21.4rem; right: 0; top: 0; }
+        #now { display: none; position: absolute; top: 0; bottom: 0; width: 0.2rem; background: #E53935; }
+        #pick { display: none; position: absolute; left: 3.6rem; top: 18.8rem; width: 40rem; overflow: hidden; z-index: 5;
+                background: #1B2233; border: 0.15rem solid #4A5470; border-radius: 0.6rem; }
+        #pick div { padding: 0 1.6rem; line-height: 3.9rem; }
+        #pick div.sel { background: #2D6CDF; }
+        #toast { display: none; position: absolute; left: 50%; bottom: 3rem; width: 50rem; margin-left: -25rem; padding: 1rem 0; z-index: 6;
+                 text-align: center; background: #000; border: 0.1rem solid #4A5470; border-radius: 0.6rem; }
+    </style>
+    <script type="text/javascript" src="js/lib/tvx-plugin.min.js?v=0.0.79"></script>
+    <script type="text/javascript">if (typeof TVXPluginTools === "undefined") { document.write('<script type="text/javascript" src="//msx.benzac.de/js/tvx-plugin.min.js"><\/script>'); }</script>
+    <script type="text/javascript">
+        document.write('<script type="text/javascript" src="js/guide.js?t=' + Math.floor(new Date().getTime() / 300000) + '"><\/script>');
+    </script>
+</head>
+<body>
+    <div id="det"><div id="dhead" class="one"></div><div id="dtitle" class="one">Загрузка программы…</div><div id="ddesc"></div><div id="dstat" class="one"></div></div>
+    <div id="clock"></div>
+    <div id="head"><div id="bgroup" class="btn one"></div><div id="bday" class="btn one"></div><div id="hint" class="one"></div></div>
+    <div id="grid"><div id="ruler"></div><div id="rows"></div><div id="nowbox"><div id="now"></div></div></div>
+    <div id="pick"></div>
+    <div id="toast"></div>
+</body>
+</html>
