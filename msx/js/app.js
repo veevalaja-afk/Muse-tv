@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.18.1";
+    var VERSION = "0.18.2";
     var BASE = window.location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");
     var SELF = window.location.href.replace(/[?#].*$/, ""); // plugin.html (или тестовая копия)
     /* Оформление как в Android-версии: тёмно-синий фон, карточки #262E42, акцент красный. */
@@ -507,9 +507,41 @@
     var PL = null; // { id, channels, groups }
     var refreshed = {};
 
+    /**
+     * Избранное и скрытое хранятся ссылками каналов. Провайдер может сменить сервер или ключ в ссылках:
+     * http://сервер/iptv/КЛЮЧ/НОМЕР/index.m3u8 — тогда узнаём канал по НОМЕРУ (если он в плейлисте один).
+     */
+    function linkId(u) {
+        var m = /^https?:\/\/[^\/]+\/(?:[^?]*\/)?(\d+)(\.\w+|\/[^\/?]+)(?:\?|$)/i.exec(u);
+        return m ? m[1] + m[2] : null;
+    }
+    function indexLinks(p) {
+        var i, u, k;
+        p.byUrl = {}; p.byId = {};
+        for (i = 0; i < p.channels.length; i++) {
+            u = p.channels[i].u; k = linkId(u);
+            if (p.byUrl[u] == null) p.byUrl[u] = i;
+            if (k) p.byId[k] = p.byId[k] == null || p.channels[p.byId[k]].u === u ? i : -1;
+        }
+    }
+    /** Сохранённая ссылка → нынешняя ссылка того же канала (не нашли — как была). */
+    function nowLink(u) {
+        var k, i;
+        if (!PL || PL.byUrl[u] != null) return u;
+        k = linkId(u); i = k ? PL.byId[k] : null;
+        return i != null && i >= 0 ? PL.channels[i].u : u;
+    }
+    /** Список ссылок из хранилища (fav, hc, ext) — нынешними ссылками, без повторов. */
+    function links(key) {
+        var l = Store.get(per(key), []), r = [], seen = {}, i, u;
+        for (i = 0; i < l.length; i++) { u = nowLink(l[i]); if (!seen[u]) { seen[u] = 1; r.push(u); } }
+        return r;
+    }
+
     function setPlaylist(id, text) {
         var p = parseM3u(text);
         p.id = id;
+        indexLinks(p);
         PL = p;
         Epg.bind();
         return p;
@@ -535,20 +567,22 @@
                 return;
             }
             Store.set("raw." + meta.id, text); // не влез — остаётся прежняя копия
-            if (!background) { setPlaylist(meta.id, text); cb(null); }
+            if (background) return;
+            if (meta.id === currentId()) setPlaylist(meta.id, text); // пока грузился, могли переключить плейлист
+            cb(null);
         });
     }
 
     /* ------------------------- Избранное и скрытое ------------------------- */
-    function favs() { return Store.get(per("fav"), []); }
+    function favs() { return links("fav"); }
     function isFav(ch) { return favs().indexOf(ch.u) >= 0; }
     /** Каналы, которые всегда открываются в VLC (например, HEVC: в HLS.js у них нет картинки). */
-    function isExt(ch) { return ANDROID && Store.get(per("ext"), []).indexOf(ch.u) >= 0; }
+    function isExt(ch) { return ANDROID && links("ext").indexOf(ch.u) >= 0; }
     /**
      * Папки избранного. Канал лежит в своей категории плейлиста; в «Редактировать избранное» её можно
      * сменить — тогда в per("favg") запоминается { ссылка: название категории }.
      */
-    function favGroupMap() { return Store.get(per("favg"), {}); }
+    function favGroupMap() { var m = Store.get(per("favg"), {}), r = {}, u; for (u in m) if (m.hasOwnProperty(u)) r[nowLink(u)] = m[u]; return r; }
     function favFolder(i, map) {
         var g = (map || favGroupMap())[PL.channels[i].u], k = g == null ? -1 : PL.groups.indexOf(g);
         return k >= 0 ? k : PL.channels[i].g;
@@ -601,7 +635,7 @@
         return favIds().indexOf(i) + 1; // папки держат канал в своей папке — номер мог сдвинуться
     }
     function hiddenGroups() { return Store.get(per("hg"), []); }
-    function hiddenChannels() { return Store.get(per("hc"), []); }
+    function hiddenChannels() { return links("hc"); }
     function groupHidden(gi) { return hiddenGroups().indexOf(PL.groups[gi]) >= 0; }
     function visible() {
         var hg = hiddenGroups(), hc = hiddenChannels(), r = [], i, ch;
@@ -612,11 +646,11 @@
         return r;
     }
     function indexByUrl(u) {
-        for (var i = 0; i < PL.channels.length; i++) if (PL.channels[i].u === u) return i;
-        return -1;
+        var i = PL.byUrl[u];
+        return i == null ? -1 : i;
     }
     function toggleList(key, value) {
-        var l = Store.get(per(key), []), p = l.indexOf(value), map;
+        var l = key === "hg" ? hiddenGroups() : links(key), p = l.indexOf(value), map;
         if (p >= 0) l.splice(p, 1); else l.push(value);
         Store.set(per(key), l);
         // Убрали из избранного — забыть и выбранную для него папку.
@@ -872,7 +906,7 @@
         on = toggleList("fav", ch.u);
         act("update:content:c" + i, { title: channelTitle(i) });
         ok((on ? "Добавлено в избранное: " : "Убрано из избранного: ") + ch.n);
-        act("reload:menu");
+        replaceMenu();
     }
     function playFromList(i) {
         var items = [], k, src, it, start = null;
@@ -986,7 +1020,7 @@
             template: { type: "control", layout: "0,0,12,1" },
             items: [
                 { icon: "error", label: esc(text) },
-                { icon: "refresh", label: "Повторить", action: "reload:menu" }
+                { icon: "refresh", label: "Повторить", action: "interaction:commit", data: { a: "menu" } }
             ].concat(EFIR_APP ? [] : [{ icon: "playlist-play", label: "Плейлисты", action: "content:" + req("pls") }])
         };
     }
@@ -1004,7 +1038,7 @@
         }
         Sync.pull();
         if (PL) {
-            vis = visible(); hg = hiddenGroups(); f = favs().length;
+            vis = visible(); hg = hiddenGroups(); f = favIds().length;
             for (i = 0; i < vis.length; i++) cnt[PL.channels[vis[i]].g] = (cnt[PL.channels[vis[i]].g] || 0) + 1;
             if (f) m.push({ icon: "star", label: "Избранное", extensionLabel: String(f), data: req("list.fav") });
             // Поиск — сразу после избранного (без избранного — первым).
@@ -1030,11 +1064,14 @@
      */
     var menuAt = null; // раздел меню, открытый последним
     function menuItemId(data) { return "m-" + data.replace(/^request:interaction:|@.*$/g, "").replace(/\W/g, "-"); }
-    function replaceMenu() {
+    function menuAction() {
         var m = menu().menu, focus = "item:default", i;
         for (i = 0; i < m.length; i++) if (menuAt && m[i].id === menuItemId(menuAt)) focus = m[i].id;
-        act("replace:menu:" + (EFIR_APP ? "efirtv" : "iptv") + ":" + req("menu") + ">" + focus);
+        return "replace:menu:" + (EFIR_APP ? "efirtv" : "iptv") + ":" + req("menu") + ">" + focus;
     }
+    function replaceMenu() { act(menuAction()); }
+    /** Назад и обновить меню. Плейлист мог смениться — меню строим по уже загруженному. */
+    function backToMenu() { loadPlaylist(false, function (err) { loadError = err; act("[back|" + menuAction() + "]"); }); }
 
     /* ------------------ Телегид избранного (msx/guide.html) ---------------- */
     var guideFrom = null;   // канал запущен из телегида: { i: канал, at: начало записи или 0 } — ▲ вернёт туда
@@ -1364,7 +1401,7 @@
         };
     }
     function hideGroupsContent() {
-        var items = [{ icon: "done", label: "Готово — обновить меню", action: "[back|reload:menu]" }], i, h = hiddenGroups();
+        var items = [{ icon: "done", label: "Готово — обновить меню", action: "interaction:commit", data: { a: "backmenu" } }], i, h = hiddenGroups();
         if (PL) for (i = 0; i < PL.groups.length; i++) {
             items.push({
                 id: "hg" + i, label: esc(PL.groups[i]),
@@ -1375,7 +1412,7 @@
         return { type: "list", headline: "Категории: OK — скрыть / показать", extension: CLOCK, cache: false, template: { type: "control", layout: "0,0,12,1" }, items: items };
     }
     function hiddenChannelsContent() {
-        var items = [{ icon: "done", label: "Готово — обновить меню", action: "[back|reload:menu]" }], h = hiddenChannels(), i, x;
+        var items = [{ icon: "done", label: "Готово — обновить меню", action: "interaction:commit", data: { a: "backmenu" } }], h = hiddenChannels(), i, x;
         for (i = 0; i < h.length; i++) {
             x = PL ? indexByUrl(h[i]) : -1;
             if (x < 0) continue;
@@ -1542,7 +1579,7 @@
             for (i = 0; i < list.length; i++) if (list[i].id === KB.id) list[i].name = v;
             savePlaylists(list);
             ok("Плейлист переименован");
-            return act("[back|reload:menu]");
+            return backToMenu();
         }
         if (!/^https?:\/\/[^\s\/]+\.[^\s]+/i.test(v)) return warn("Ссылка должна начинаться с http:// и вести на плейлист");
         if (KB.mode === "url") {
@@ -1552,7 +1589,7 @@
             Store.del("raw." + KB.id);
             if (KB.id === currentId()) PL = null;
             ok("Ссылка изменена");
-            return act("[back|reload:menu]");
+            return backToMenu();
         }
         // Новый плейлист: проверяем, что ссылка открывается, и сразу делаем его текущим.
         info("Загрузка плейлиста…");
@@ -1632,7 +1669,7 @@
                 on = toggleList("ext", ch.u);
                 act("update:panel:extch", { icon: on ? "check-box" : "check-box-outline-blank" });
                 ok(on ? "Канал будет открываться в VLC" : "Канал будет открываться в обычном плеере");
-                act("reload:menu");
+                replaceMenu();
                 break;
             case "guide":
                 // s — выделение само пришло на кнопку; сразу после закрытия телегида не открываем его снова.
@@ -1649,7 +1686,7 @@
                 if (d.p) act("player:button:restart:setup", { icon: on ? "star" : "star-border", action: "interaction:commit:message:fav." + d.i });
                 else act("update:panel:fav", { icon: on ? "star" : "star-border", label: on ? "Убрать из избранного" : "Добавить в избранное" });
                 ok(on ? "Добавлено в избранное" : "Убрано из избранного");
-                act("reload:menu");
+                replaceMenu();
                 break;
             case "favopen": // папка избранного в правой части меню (g = -1 — снова список папок, FAV_ALL — все каналы)
                 l = favOpen;
@@ -1686,7 +1723,7 @@
                 ch = PL.channels[d.i];
                 if (hiddenChannels().indexOf(ch.u) < 0) toggleList("hc", ch.u);
                 ok("Канал скрыт. Вернуть — Настройки → Скрытые каналы");
-                act(d.p ? "reload:menu" : "[back|reload:menu]"); // из панели плеера — канал продолжает играть
+                if (d.p) replaceMenu(); else backToMenu(); // из панели плеера — канал продолжает играть
                 break;
             case "tg":
                 on = toggleList("hg", PL.groups[d.g]);
@@ -1698,7 +1735,7 @@
                 break;
             case "plopen":
                 Store.set("cur", d.id); PL = null;
-                act("[back|reload:menu]");
+                backToMenu();
                 break;
             case "pldel":
                 list = playlists();
@@ -1707,15 +1744,15 @@
                 Store.del("raw." + d.id);
                 Sync.forget(d.id);
                 if (Store.get("cur", null) === d.id) { Store.del("cur"); PL = null; }
-                ok("Плейлист удалён");
-                act("[back|reload:menu]");
+                // cleanup закрывает обе панели (вопрос и меню уже удалённого плейлиста), «назад» — только одну.
+                loadPlaylist(false, function (err) { loadError = err; act("[cleanup|" + menuAction() + "]"); ok("Плейлист удалён"); });
                 break;
             case "plreload":
                 info("Обновление плейлиста…");
                 loadPlaylist(true, function (err) {
                     loadError = err;
                     if (err) warn("Не удалось обновить: " + err);
-                    else { ok("Плейлист обновлён: " + PL.channels.length + " каналов"); act("reload:menu"); }
+                    else { ok("Плейлист обновлён: " + PL.channels.length + " каналов"); replaceMenu(); }
                 });
                 break;
             case "player":
@@ -1736,6 +1773,13 @@
                 act("update:content:clockpos", { extensionLabel: CLOCK_NAMES[on] });
                 ok("Часы: " + CLOCK_NAMES[on]);
                 break;
+            case "menu": // «Повторить»
+                PL = null;
+                loadPlaylist(false, function (err) { loadError = err; replaceMenu(); });
+                break;
+            case "backmenu":
+                backToMenu();
+                break;
             case "sync":
                 ch = playlistById(currentId());
                 if (!ch) break;
@@ -1750,7 +1794,7 @@
             case "epgreload":
                 Epg.index = null; Epg.now = null; Epg.full = {}; Epg.fullOrder = [];
                 if (PL) PL.bound = null;
-                Epg.ensure(function () { if (Epg.now) { ok("Программа передач обновлена"); act("reload:menu"); } else warn("Программа передач недоступна"); });
+                Epg.ensure(function () { if (Epg.now) { ok("Программа передач обновлена"); replaceMenu(); } else warn("Программа передач недоступна"); });
                 break;
         }
     }
