@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.20.0";
+    var VERSION = "0.20.1";
     var BASE = window.location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");
     var SELF = window.location.href.replace(/[?#].*$/, ""); // plugin.html (или тестовая копия)
     /* Оформление как в Android-версии: тёмно-синий фон, карточки #262E42, акцент красный. */
@@ -1905,6 +1905,13 @@
                 return;
             }
             if (data && data.message === "bgexit") {
+                // На Android «Назад» до страницы телегида не доходит: MSX сам закрывает его как плеер.
+                // Телегид открыт ▼ из эфира — снова включаем тот канал на весь экран.
+                if (guideOn && guideWin >= 0) {
+                    guideOn = false; guideOffAt = new Date().getTime();
+                    var gw = guideWin; guideWin = -1;
+                    return replayLive(gw);
+                }
                 guideOn = false; guideOffAt = new Date().getTime();
                 if (new Date().getTime() < keepUntil) keepUntil = 0; else { playingCh = -1; overOpen = false; if (sideHole) sideWindow(false); act("player:eject"); }
                 return;
