@@ -7,9 +7,12 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.20.1";
+    var VERSION = "0.20.2";
     var BASE = window.location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");
     var SELF = window.location.href.replace(/[?#].*$/, ""); // plugin.html (или тестовая копия)
+    // Адрес, с которым MSX загрузил плагин (стартовый — с «?v=…»). Все запросы шлём на него же: другой адрес
+    // MSX считает другим плагином и загружает заново — тот забывает, что открыт телегид, меню ▲ и т.п.
+    var ME = window.location.href.replace(/#.*$/, "");
     /* Оформление как в Android-версии: тёмно-синий фон, карточки #262E42, акцент красный. */
     // ?v= — MSX запоминает картинки (в 0.4.0–0.6.0 они были битыми), с версией в адресе берёт заново.
     var IMGV = "?v=" + VERSION;
@@ -22,7 +25,7 @@
     var CLOCK = "{ico:access-time} {now:time:hh:mm}";
     var DAY = 1440; // минут в сутках
 
-    function req(id) { return "request:interaction:" + id + "@" + SELF; }
+    function req(id) { return "request:interaction:" + id + "@" + ME; }
     function act(action, data) { TVXInteractionPlugin.executeAction(action, data); }
     function info(t) { TVXInteractionPlugin.info(t); }
     function warn(t) { TVXInteractionPlugin.warn(t); }
@@ -1136,7 +1139,7 @@
     function openGuide(win) {
         guideOn = true;
         guideWin = win >= 0 ? win : -1;
-        act("video:plugin:" + BASE + "guide.html?app=" + encodeURIComponent(SELF), {
+        act("video:plugin:" + BASE + "guide.html?app=" + encodeURIComponent(ME), {
             label: "Программа передач",
             properties: {
                 "control:timeout": "1", "progress:display": "false",
