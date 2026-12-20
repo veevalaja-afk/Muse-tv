@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.18.2";
+    var VERSION = "0.19.0";
     var BASE = window.location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");
     var SELF = window.location.href.replace(/[?#].*$/, ""); // plugin.html (или тестовая копия)
     /* Оформление как в Android-версии: тёмно-синий фон, карточки #262E42, акцент красный. */
@@ -15,6 +15,7 @@
     var IMGV = "?v=" + VERSION;
     var BG = BASE + "img/bg.png" + IMGV;
     var C = { card: "#262E42", logo: "#1B2233", panel: "rgba(22,29,46,0.92)", bar: "#DDE2EE", barBack: "#4A5470", accent: "#E53935" };
+    var NO_IMG = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"; // прозрачная картинка
     var EPG = "https://veeiptv.duckdns.org/epg/";
     // Хранилище настроек плейлистов (Firebase Realtime Database, без «/» на конце); пусто — выключено.
     var SYNC_URL = "https://iptv-settings-default-rtdb.europe-west1.firebasedatabase.app";
@@ -839,10 +840,11 @@
             "iptv:ch": String(i),
             "iptv:live": "1",
             "control:type": "extended",
+            "control:transparent": "true", // меню ▲ поверх канала — без затемнения, чтобы окошко видео было видно
             // «Назад» из плеера — остановить видео. На месте «скорости» (рядом с ⏏) — «Скрыть канал»; список каналов — стрелкой ▲. ⏏ в MSX не настраивается.
             "trigger:background": "interaction:commit:message:bgexit", "trigger:active": "interaction:commit:message:tact",
             // Видеоплагину: что сейчас на экране — только видео (fg) или панель плеера MSX (pl). Нужно для кнопок пульта.
-            "trigger:foreground": "player:commit:message:fg", "trigger:player": "player:commit:message:pl",
+            "trigger:foreground": "player:commit:message:fg", "trigger:player": "player:commit:message:pl", "trigger:inactive": "player:commit:message:bg",
             "button:speed:display": "true", "button:speed:icon": "visibility-off", "button:speed:action": "interaction:commit:message:hide." + i,
             "info:headline": esc(ch.n),
             "info:text": nowNextText(ch),
@@ -910,11 +912,9 @@
     }
     function playFromList(i) {
         var items = [], k, src, it, start = null;
-        // Меню поверх плеера (▲): сначала закрыть его — иначе страницы копились бы под плеером.
-        var fromOver = overOpen;
         overOpen = false;
-        // Этот канал уже играет фоном — просто вернуть его на весь экран.
-        if (i === playingCh && !fromOver) return act("player:show");
+        // Этот канал уже играет (в окошке под меню ▲) — просто вернуть его на весь экран.
+        if (i === playingCh) return act("player:show");
         guideFrom = null;
         for (k = 0; k < shownList.length; k++) {
             src = shownList[k];
@@ -985,7 +985,7 @@
     function sideItems(i) {
         var d = sideData(i) || { headline: "", text: "", image: null };
         return [
-            { id: "sidelogo", type: "space", layout: "7,0,5,2", offset: "0.2,0,-0.2,0", color: C.logo, image: d.image || BG, imageFiller: "fit" },
+            { id: "sidelogo", type: "space", layout: "7,0,5,2", offset: "0.2,0,-0.2,0", color: overOpen ? "transparent" : C.logo, image: overOpen ? NO_IMG : d.image || BG, imageFiller: "fit" },
             { id: "side", type: "space", layout: "7,2,5,4", offset: "0.2,0,-0.2,0", color: C.panel, headline: d.headline, text: d.text }
         ];
     }
@@ -993,8 +993,15 @@
         var d = sideData(i);
         if (!d) return;
         // Элементы подложки MSX адресует с приставкой «underlay:».
-        act("update:content:underlay:sidelogo", { image: d.image || BG });
+        sideWindow(overOpen);
         act("update:content:underlay:side", { headline: d.headline, text: d.text });
+    }
+    /** Место логотипа справа: в меню ▲ — прозрачное окно, сквозь него видно играющий канал (video.html). */
+    var sideHole = false;
+    function sideWindow(on) {
+        sideHole = on;
+        var d = on ? null : sideData(lastSel);
+        act("update:content:underlay:sidelogo", on ? { color: "transparent", image: NO_IMG } : { color: C.logo, image: d && d.image || BG });
     }
     function sideData(i) {
         var ch = PL && PL.channels[i], nn, t = nowMin(), s = [], logo, el;
@@ -1029,7 +1036,7 @@
         var list = playlists(), cur = playlistById(currentId()), m = [], i, cnt = {}, vis, hg, f;
         if (!cur) {
             return {
-                logo: BASE + "img/logo.png" + IMGV, logoSize: "large", headline: APP_NAME, extension: CLOCK, flag: "iptv", background: BG, style: "flat-separator", menu: [
+                transparent: 2, logo: BASE + "img/logo.png" + IMGV, logoSize: "large", headline: APP_NAME, extension: CLOCK, flag: "iptv", background: BG, style: "flat-separator", menu: [
                     { icon: "add", label: "Добавить плейлист", data: req("kbd.add") },
                     { icon: "vpn-key", label: "Или ввести код", data: req("kbd.code") },
                     { icon: "help-outline", label: "О программе", data: req("about") }
@@ -1055,7 +1062,7 @@
         m.push({ icon: "settings", label: "Настройки", data: req("settings") });
         if (!PL) m.unshift({ icon: "error", label: "Плейлист не загружен", data: errorContent(loadError || "нет связи") });
         for (i = 0; i < m.length; i++) if (typeof m[i].data === "string") m[i].id = menuItemId(m[i].data);
-        return { logo: BASE + "img/logo.png" + IMGV, logoSize: "large", headline: EFIR_APP ? APP_NAME : esc(cur.name), extension: CLOCK, flag: EFIR_APP ? "efirtv" : "iptv", background: BG, style: "flat-separator", menu: m };
+        return { transparent: 2, logo: BASE + "img/logo.png" + IMGV, logoSize: "large", headline: EFIR_APP ? APP_NAME : esc(cur.name), extension: CLOCK, flag: EFIR_APP ? "efirtv" : "iptv", background: BG, style: "flat-separator", menu: m };
     }
 
     /**
@@ -1834,31 +1841,26 @@
             if (m) return playFromGuide(parseInt(m[1], 10), parseInt(m[2], 10));
             if (data && data.message === "keep" && guideFrom) { playingCh = -1; return openGuide(); } // ▲ — обратно в телегид
             if (data && data.message === "keep") {
-                // ▲ (видеоплагин): остановить канал и вернуться в меню — там выделена категория,
-                // откуда канал запущен; ◄ ► и OK — как обычно. Меню поверх играющего плеера
-                // (0.11.0–0.11.5) MSX обрабатывает ненадёжно: после него «Назад» не останавливал
-                // канал, и он играл фоном до главного меню MSX.
-                keepUntil = 0; playingCh = -1; overOpen = false;
-                act("player:eject");
+                // ▲ (видеоплагин): меню поверх канала — канал играет дальше (MSX показывает его окошком),
+                // выделена категория или избранное, откуда он запущен; ◄ ► и OK — как обычно.
+                // Открываем его действием плеера «player:menu:…»: так MSX сам помнит, что меню открыто из плеера,
+                // и «Назад» в нём возвращает канал на весь экран (обычный «back» остановил бы видео).
+                if (playingCh < 0) { act("player:eject"); return; } // запись из архива — как раньше
+                overOpen = true;
+                keepUntil = new Date().getTime() + 5000;      // уход плеера в фон — не остановка
+                act("player:menu:" + req("menu") + ">" + (lastList ? menuItemId(lastList) : "item:default") + ">c" + playingCh);
+                sideWindow(true);
                 // Канал запущен из папки избранного — открыть не её, а «Все каналы» избранного.
                 if (lastList === "list.fav" && favOpen !== FAV_ALL) { favOpen = FAV_ALL; act("reload:content"); }
                 return;
             }
             if (data && data.message === "bgexit") {
                 guideOn = false; guideOffAt = new Date().getTime();
-                if (new Date().getTime() < keepUntil) keepUntil = 0; else { playingCh = -1; overOpen = false; act("player:eject"); }
+                if (new Date().getTime() < keepUntil) keepUntil = 0; else { playingCh = -1; overOpen = false; if (sideHole) sideWindow(false); act("player:eject"); }
                 return;
             }
-            // Возврат в плеер из меню ▲ («Назад»): MSX после такого меню не присылает
-            // «background» при выходе из плеера, и канал играл бы фоном до главного
-            // меню MSX. Поэтому «Назад» из меню ▲ останавливает канал.
-            if (data && (data.message === "fg" || data.message === "tact") && overOpen) {
-                overOpen = false;
-                keepUntil = new Date().getTime() + 3000; playingCh = -1;
-                act("player:eject");
-                act("back");
-                return;
-            }
+            // Снова плеер (меню ▲ закрыли «Назад» или выбрали канал) — логотип справа снова на месте.
+            if (data && (data.message === "fg" || data.message === "tact")) { overOpen = false; if (sideHole) sideWindow(false); if (data.message === "fg") return; }
             if (!d) return;
             if (d.k != null) kbKey(d.k, d.f);
             else if (d.a) command(d);

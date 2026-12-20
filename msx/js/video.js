@@ -434,6 +434,9 @@ var RemoteKeys = (function () {
         scene: function (m) {
             // Снова только видео — сказать интерактивному плагину, что меню поверх плеера (▲) закрыто.
             if (m === "fg") act("interaction:commit:message:fg");
+            // Меню поверх канала — видео маленьким окном; снова плеер — на весь экран.
+            if (m === "bg") document.body.className = "mini";
+            else if (m === "fg" || m === "pl") document.body.className = "";
             if (!on) return;
             if (m === "fg") { forward = false; grab(); }
             else if (m === "pl") release();
