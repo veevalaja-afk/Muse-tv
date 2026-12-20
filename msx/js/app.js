@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.18.0";
+    var VERSION = "0.18.1";
     var BASE = window.location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");
     var SELF = window.location.href.replace(/[?#].*$/, ""); // plugin.html (или тестовая копия)
     /* Оформление как в Android-версии: тёмно-синий фон, карточки #262E42, акцент красный. */
@@ -271,6 +271,7 @@
     })();
 
     /* -------------------------------- Сеть -------------------------------- */
+    var NO_LINK = "нет связи с сервером";
     function http(url, timeout, cb, put) {
         var done = false, x;
         function fin(err, text) { if (!done) { done = true; cb(err, text); } }
@@ -281,12 +282,26 @@
             x.onreadystatechange = function () {
                 if (x.readyState === 4) {
                     if (x.status >= 200 && x.status < 300) fin(null, x.responseText);
-                    else fin(x.status ? "ошибка сервера " + x.status : "нет связи с сервером");
+                    else fin(x.status ? "ошибка сервера " + x.status : NO_LINK);
                 }
             };
             x.ontimeout = function () { fin("сервер не отвечает"); };
             x.send(put == null ? null : put);
         } catch (e) { fin(e.message); }
+    }
+    /**
+     * Плейлист по ссылке. Некоторые провайдеры по http:// присылают Access-Control-Allow-Origin дважды —
+     * браузер такой ответ отбрасывает («нет связи с сервером»), а по https:// всё в порядке. Список тот же,
+     * только ссылки каналов с https:// — возвращаем http://, иначе собьются избранное и скрытые каналы.
+     */
+    function httpM3u(url, cb) {
+        http(url, 40000, function (err, text) {
+            if (err !== NO_LINK || !/^http:\/\//i.test(url)) return cb(err, text);
+            http(url.replace(/^http:/i, "https:"), 40000, function (err2, t2) {
+                if (err2 || !/#EXTINF/i.test(t2 || "")) return cb(err);
+                cb(null, t2.replace(/^(\s*)https:\/\//gmi, "$1http://"));
+            });
+        });
     }
     function httpJson(url, timeout, cb) {
         http(url, timeout, function (err, text) {
@@ -514,12 +529,12 @@
     }
     /** Свежая копия плейлиста. В фоне — без сообщений, сохраняется к следующему запуску. */
     function download(meta, background, cb) {
-        http(meta.url, 40000, function (err, text) {
+        httpM3u(meta.url, function (err, text) {
             if (err || !/#EXTINF/i.test(text || "")) {
                 if (!background) cb(err || "это не плейлист M3U");
                 return;
             }
-            if (!Store.set("raw." + meta.id, text)) Store.del("raw." + meta.id);
+            Store.set("raw." + meta.id, text); // не влез — остаётся прежняя копия
             if (!background) { setPlaylist(meta.id, text); cb(null); }
         });
     }
@@ -1541,7 +1556,7 @@
         }
         // Новый плейлист: проверяем, что ссылка открывается, и сразу делаем его текущим.
         info("Загрузка плейлиста…");
-        http(v, 40000, function (err, text) {
+        httpM3u(v, function (err, text) {
             if (err || !/#EXTINF/i.test(text || "")) return warn("Не удалось загрузить плейлист: " + (err || "это не M3U"));
             addPlaylistText(v, text);
         });
@@ -1589,7 +1604,7 @@
                 if (err) return warn(/404/.test(err) ? "Код не найден" : "Не удалось проверить код: " + err);
                 try { d = Code.open(k.key, text); } catch (e) { return warn("Код не подошёл"); }
                 info("Код принят. Загрузка плейлиста «" + d.n + "»…");
-                http(d.u, 40000, function (err2, t2) {
+                httpM3u(d.u, function (err2, t2) {
                     // Сервер не даёт читать плейлист (бывает у провайдеров) — берём копию из файла кода.
                     var src = !err2 && /#EXTINF/i.test(t2 || "") ? t2 : d.m;
                     if (!src) return warn("Не удалось загрузить плейлист: " + (err2 || "это не M3U"));
