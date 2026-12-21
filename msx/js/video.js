@@ -56,7 +56,8 @@ function IptvVideo() {
     function setupTimeline() {
         var P = TVXServices.urlParams, ts = parseInt(P.get("ts"), 10), te = parseInt(P.get("te"), 10), n = nowSec();
         if (P.get("tl") !== "1" || !(ts > 0) || !(te > 0) || !P.get("lu")) return;
-        TL = { ts: ts, te: te, lu: P.get("lu"), ct: P.get("ct") || "", cs: P.get("cs") || "", line: P.get("live") === "1", base: ts };
+        var tb = parseInt(P.get("tb"), 10); // запись продолжается не с начала (после программы передач)
+        TL = { ts: ts, te: te, lu: P.get("lu"), ct: P.get("ct") || "", cs: P.get("cs") || "", line: P.get("live") === "1", base: tb > ts && tb < te ? tb : ts };
         TL.live = TL.line; // line — шкала эфира (до «сейчас»), live — сейчас играет прямой эфир
         // Список каналов мог быть открыт давно — шкала эфира не длиннее 4 часов.
         if (TL.line && n - TL.ts > 4 * 3600) { TL.ts = n - 3600; TL.te = n; }
@@ -67,6 +68,8 @@ function IptvVideo() {
         if (TL.live) return Math.max(0, nowSec() - TL.ts);
         return Math.max(0, TL.base - TL.ts + (player ? player.currentTime || 0 : 0));
     }
+    /** Для кнопок пульта: секунда записи, которая сейчас на экране (▼ — продолжить с неё после программы). */
+    window.arcPos = function () { return TL && !TL.live ? Math.round(TL.ts + tlPos()) : 0; };
     function tlDur() {
         var end = TL.line ? Math.max(TL.te, nowSec()) : TL.te;
         return Math.max(end - TL.ts, tlPos(), 1);
@@ -420,11 +423,12 @@ var RemoteKeys = (function () {
         switch (c) {
             case 37: act(arc ? "player:seek:-60" : "player:prev"); return;
             case 39: act(arc ? "player:seek:+60" : "player:next"); return;
-            case 38: release(); act("interaction:commit:message:keep"); return; // остановить канал и вернуться в меню категории
-            case 40: // эфир — телегид с окошком канала; запись — программа канала поверх панели плеера
-                if (!arc) { release(); act("interaction:commit:message:down"); return; }
-                release(); act("player:show");
-                setTimeout(function () { act("player:button:content:execute"); }, 300);
+            // Одинаково для эфира и записи: ▲ — список каналов, ▼ — программа передач; видео идёт в них окошком.
+            case 38: release(); act("interaction:commit:message:keep"); return;
+            case 40:
+                release();
+                var pos = arc && window.arcPos ? window.arcPos() : 0;
+                act("interaction:commit:message:down" + (pos > 0 ? "." + pos : ""));
                 return;
             case 13: pass(e); release(); return;                                  // панель плеера MSX
         }
