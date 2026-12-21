@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.21.0";
+    var VERSION = "0.21.1";
     var BASE = window.location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");
     var SELF = window.location.href.replace(/[?#].*$/, ""); // plugin.html (или тестовая копия)
     // Адрес, с которым MSX загрузил плагин (стартовый — с «?v=…»). Все запросы шлём на него же: другой адрес
@@ -845,6 +845,7 @@
             "iptv:ch": String(i),
             "iptv:live": "1",
             "control:type": "extended",
+            "control:load": "silent", // панель плеера не всплывает при запуске и переключении — только по OK
             "control:transparent": "true", // меню ▲ поверх канала — без затемнения, чтобы окошко видео было видно
             // «Назад» из плеера — остановить видео. На месте «скорости» (рядом с ⏏) — «Скрыть канал»; список каналов — стрелкой ▲. ⏏ в MSX не настраивается.
             "trigger:background": "interaction:commit:message:bgexit", "trigger:active": "interaction:commit:message:tact",
@@ -1314,6 +1315,7 @@
         var logo = Epg.logo(ch), r = {
             "iptv:ch": String(i), "iptv:ts": String(p[0]), "iptv:te": String(p[0] + p[1]),
             "control:type": "extended",
+            "control:load": "silent", // панель плеера не всплывает при запуске и переключении — только по OK
             // «Назад» из плеера — остановить видео. На месте «скорости» (рядом с ⏏) — «Скрыть канал»; список каналов — стрелкой ▲. ⏏ в MSX не настраивается.
             "trigger:background": "interaction:commit:message:bgexit", "trigger:active": "interaction:commit:message:tact",
             // Видеоплагину: что сейчас на экране — только видео (fg) или панель плеера MSX (pl). Нужно для кнопок пульта.

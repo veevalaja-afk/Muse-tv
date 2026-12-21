@@ -368,6 +368,7 @@ function IptvVideo() {
  */
 var RemoteKeys = (function () {
     var on = false, arc = false, forward = false, num = "", numTimer = null;
+    var wantPanel = false; // панель плеера MSX просили (OK или перемотка записи); иначе — сразу убираем
     var BACK = { 8: 1, 27: 1, 461: 1, 10009: 1, 4: 1, 166: 1 };
     function act(a) { TVXVideoPlugin.executeAction(a); }
     function grab() {
@@ -421,8 +422,8 @@ var RemoteKeys = (function () {
             if (BACK[c]) { if (numTimer) clearTimeout(numTimer); numTimer = null; num = ""; showNum(); return; }
         }
         switch (c) {
-            case 37: act(arc ? "player:seek:-60" : "player:prev"); return;
-            case 39: act(arc ? "player:seek:+60" : "player:next"); return;
+            case 37: if (arc) wantPanel = true; act(arc ? "player:seek:-60" : "player:prev"); return;
+            case 39: if (arc) wantPanel = true; act(arc ? "player:seek:+60" : "player:next"); return;
             // Одинаково для эфира и записи: ▲ — список каналов, ▼ — программа передач; видео идёт в них окошком.
             case 38: release(); act("interaction:commit:message:keep"); return;
             case 40:
@@ -430,7 +431,7 @@ var RemoteKeys = (function () {
                 var pos = arc && window.arcPos ? window.arcPos() : 0;
                 act("interaction:commit:message:down" + (pos > 0 ? "." + pos : ""));
                 return;
-            case 13: pass(e); release(); return;                                  // панель плеера MSX
+            case 13: wantPanel = true; pass(e); release(); return;               // панель плеера MSX — только по OK
         }
         pass(e);
     }
@@ -443,15 +444,19 @@ var RemoteKeys = (function () {
             if (m === "bg") document.body.className = "mini";
             else if (m === "fg" || m === "pl") document.body.className = "";
             if (!on) return;
-            if (m === "fg") { forward = false; grab(); }
+            // MSX сам показывает панель при запуске, переключении и возврате из меню ▲ — она мешает ▲ ▼.
+            // Убираем её сразу; открывается она только по OK.
+            if (m === "pl" && !wantPanel) { act("player:hide"); return; }
+            if (m === "fg") { forward = false; wantPanel = false; grab(); }
             else if (m === "pl") release();
         },
         start: function () {
             var P = TVXServices.urlParams;
             on = P.get("keys") === "1";
             arc = P.get("arc") === "1";
-            forward = false; num = ""; showNum();
+            forward = false; num = ""; showNum(); wantPanel = false;
             if (!on) return;
+            act("player:hide"); // панель, открытая MSX при запуске канала
             if (!this.bound) {
                 this.bound = true;
                 document.addEventListener("keydown", onKey, true);
