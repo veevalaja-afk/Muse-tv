@@ -412,6 +412,9 @@ var Guide = (function () {
 var RemoteKeys = (function () {
     var on = false, arc = false, forward = false, num = "", numTimer = null;
     var wantPanel = false; // панель плеера MSX просили (OK или перемотка записи); иначе — сразу убираем
+    // ▼ открыла панель MSX (программа канала). О её закрытии MSX не сообщает, поэтому фокус не отдаём, кнопки
+    // пересылаем и помним последнюю: если на неё отозвался плеер — панели уже нет, выполняем кнопку сами.
+    var panel = false, passed = 0, again = 0;
     var BACK = { 8: 1, 27: 1, 461: 1, 10009: 1, 4: 1, 166: 1 };
     function act(a) { TVXVideoPlugin.executeAction(a); }
     function grab() {
@@ -443,14 +446,17 @@ var RemoteKeys = (function () {
         num = ""; showNum();
         if (n > 0) act("player:goto:number:" + n);
     }
+    /** Выполнить кнопку, как будто её нажали сейчас. */
+    function press(c) { onKey({ keyCode: c, preventDefault: function () { }, stopPropagation: function () { } }); }
     function onKey(e) {
         var c = e.keyCode, d;
         if (!on) return;
         e.preventDefault(); e.stopPropagation();
         if (Guide.isOpen()) { Guide.key(e, !!BACK[c]); return; }
         if (forward) {
+            if (panel) passed = BACK[c] ? 0 : c;
             pass(e);
-            if (BACK[c]) forward = false;
+            if (BACK[c] && !panel) forward = false;
             return;
         }
         d = digit(e);
@@ -472,7 +478,7 @@ var RemoteKeys = (function () {
             case 38: release(); act("interaction:commit:message:keep"); return;
             case 40:
                 if (Guide.can()) { Guide.open(); return; }
-                release();
+                forward = true; panel = true; passed = 0;
                 var pos = arc && window.arcPos ? window.arcPos() : 0;
                 act("interaction:commit:message:down" + (pos > 0 ? "." + pos : ""));
                 return;
@@ -492,15 +498,23 @@ var RemoteKeys = (function () {
             if (!on) return;
             // MSX сам показывает панель при запуске, переключении и возврате из меню ▲ — она мешает ▲ ▼.
             // Убираем её сразу; открывается она только по OK.
-            if (m === "pl" && !wantPanel) { act("player:hide"); return; }
-            if (m === "fg") { forward = false; wantPanel = false; grab(); }
+            if (m === "pl" && panel && passed === 13) { wantPanel = true; panel = false; } // OK — панель плеера и нужна
+            if (m === "pl" && !wantPanel) {
+                if (panel) again = passed;
+                panel = false; passed = 0;
+                act("player:hide"); return;
+            }
+            if (m === "fg") {
+                forward = false; wantPanel = false; panel = false; grab();
+                if (again) { var c = again; again = 0; press(c); }
+            }
             else if (m === "pl") release();
         },
         start: function () {
             var P = TVXServices.urlParams;
             on = P.get("keys") === "1";
             arc = P.get("arc") === "1";
-            forward = false; num = ""; showNum(); wantPanel = false;
+            forward = false; num = ""; showNum(); wantPanel = false; panel = false; passed = again = 0;
             Guide.close();
             if (!on) return;
             act("player:hide"); // панель, открытая MSX при запуске канала
@@ -508,7 +522,7 @@ var RemoteKeys = (function () {
                 this.bound = true;
                 document.addEventListener("keydown", onKey, true);
                 // Фокус ушёл к MSX, а окна MSX нет (мы не в режиме передачи) — забираем обратно.
-                window.addEventListener("blur", function () { if (on && !forward) setTimeout(grab, 200); });
+                window.addEventListener("blur", function () { if (on && (!forward || panel)) setTimeout(grab, 200); });
             }
             grab();
         }
