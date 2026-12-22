@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.21.1";
+    var VERSION = "0.22.0";
     var BASE = window.location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");
     var SELF = window.location.href.replace(/[?#].*$/, ""); // plugin.html (или тестовая копия)
     // Адрес, с которым MSX загрузил плагин (стартовый — с «?v=…»). Все запросы шлём на него же: другой адрес
@@ -85,7 +85,8 @@
      * Плагину передаём, как строить ссылку на архив (u/ct/cs), — сам перезапускает поток с utc=… .
      */
     /** Кнопки пульта в нашем видеоплагине: ◄► — соседние каналы (в записи — перемотка), ▲ — список, ▼ — программа, цифры — номер канала. */
-    function keysParam(tl) { return "&keys=1" + (tl && !tl.live ? "&arc=1" : ""); }
+    /** app — адрес плагина: по нему видеоплагин сам запрашивает программу передач (▼) и показывает её поверх видео. */
+    function keysParam(tl) { return "&keys=1" + (tl && !tl.live ? "&arc=1" : "") + "&app=" + encodeURIComponent(ME); }
     function seekParam(ch, tl) {
         if (!canSeek(ch)) return "";
         var ts = Math.max(tl.ts, oldest(ch));
@@ -1119,6 +1120,7 @@
     var guideFrom = null;   // канал запущен из телегида: { i: канал, at: начало записи или 0 } — ▲ вернёт туда
     var guideOn = false, guideOffAt = 0;
     var guideWin = -1;      // телегид открыт ▼ из эфира этого канала: он идёт окошком, «Назад» — снова на весь экран
+    var guideOver = false;  // программа открыта ▼ поверх видео (video.js): плеер не трогаем, «Назад» просто её убирает
     var guideArc = null;    // …или ▼ из записи: { i, ts, te, pos: секунда записи, t0: когда открыли } — «Назад» продолжит её
     /** Страница пункта меню: переход на неё (► или OK) сразу открывает телегид. */
     function guidePage() {
@@ -1154,6 +1156,11 @@
         });
     }
     /** Данные телегида: каналы избранного, папки, на какой канал и время встать. */
+    /** Убрать программу, открытую поверх видео: видео не прерывалось. */
+    function closeOver() {
+        guideOver = false;
+        act("player:commit:message:gclose");
+    }
     function guideData() {
         var ids = favIds(), map = favGroupMap(), ff = favFolders(), last = Store.get(per("last"), null), rows = [], groups, k, ch;
         for (k = 0; k < ids.length; k++) {
@@ -1162,6 +1169,10 @@
         }
         groups = [{ g: null, n: "Все каналы", c: ids.length }];
         if (favUseFolders(ff)) for (k = 0; k < ff.length; k++) groups.push({ g: ff[k].g, n: PL.groups[ff[k].g], c: ff[k].ids.length });
+        if (guideOver) { // видео в окошке — тот же плеер, ссылка на поток не нужна
+            k = playingCh >= 0 ? playingCh : arcNow ? arcNow.i : -1;
+            return { epg: EPG, rows: rows, groups: groups, sel: k, at: playingCh < 0 && arcNow ? arcNow.ts : 0, win: null };
+        }
         k = guideWin >= 0 ? guideWin : last ? indexByUrl(last) : -1;
         if (guideArc) return { epg: EPG, rows: rows, groups: groups, sel: k, at: guideArc.ts, win: arcWinUrl() };
         return { epg: EPG, rows: rows, groups: groups, sel: k, at: guideWin < 0 && guideFrom && guideFrom.i === k ? guideFrom.at : 0, win: winUrl(guideWin) };
@@ -1198,6 +1209,8 @@
     function playFromGuide(i, at) {
         var ch = PL && PL.channels[i];
         if (!ch) return;
+        // Выбрали то, что и так играет в окошке, — просто снова на весь экран.
+        if (guideOver && (at ? playingCh < 0 && arcNow && arcNow.i === i && arcNow.ts === at : playingCh === i)) return closeOver();
         function start(p) {
             var ids = favIds(), items = [], k, src, it, cur = null;
             for (k = 0; k < ids.length; k++) {
@@ -1881,6 +1894,7 @@
         if (!PL || i < 0 || !PL.channels[i]) return;
         ch = PL.channels[i];
         Store.set(per("last"), ch.u);
+        guideOver = false; // новое видео — видеоплагин загружен заново, программы поверх него нет
         playingCh = TVXPropertyTools.getNum(infoData, "iptv:live", 0) === 1 ? i : -1;
         var ts = TVXPropertyTools.getNum(infoData, "iptv:ts", 0), te = TVXPropertyTools.getNum(infoData, "iptv:te", 0);
         arcNow = playingCh < 0 && ts > 0 && te > ts ? { i: i, ts: ts, te: te } : null;
@@ -1923,6 +1937,9 @@
                 }
                 return openGuide(w);
             }
+            // Программа поверх видео (video.js): открывается / закрыта «Назад».
+            if (data && data.message === "over") { guideOver = true; return; }
+            if (data && data.message === "overoff") { guideOver = false; return; }
             // «Назад» в телегиде с окошком — канал снова на весь экран.
             if (data && data.message === "gback") {
                 guideOn = false; guideOffAt = new Date().getTime();
@@ -1947,6 +1964,9 @@
                 return;
             }
             if (data && data.message === "bgexit") {
+                // Android: «Назад» в программе поверх видео MSX понимает как уход из плеера — видео играет дальше,
+                // возвращаем его на экран и убираем программу.
+                if (guideOver) { closeOver(); return act("player:show"); }
                 // На Android «Назад» до страницы телегида не доходит: MSX сам закрывает его как плеер.
                 // Телегид открыт ▼ из эфира — снова включаем тот канал на весь экран.
                 if (guideOn && guideWin >= 0) {

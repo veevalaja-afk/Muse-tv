@@ -51,7 +51,10 @@
     </style>
     <script type="text/javascript" src="js/lib/tvx-plugin.min.js?v=0.0.79"></script>
     <script type="text/javascript">if (typeof TVXPluginTools === "undefined") { document.write('<script type="text/javascript" src="//msx.benzac.de/js/tvx-plugin.min.js"><\/script>'); }</script>
-    <script type="text/javascript" src="js/lib/hls-1.7.4.min.js"></script>
+    <script type="text/javascript">
+        // Поверх видео (?over=1) своего плеера нет — hls.js не нужен.
+        if (!/[?&]over=1/.test(window.location.search)) document.write('<script type="text/javascript" src="js/lib/hls-1.7.4.min.js"><\/script>');
+    </script>
     <script type="text/javascript">
         document.write('<script type="text/javascript" src="js/guide.js?t=' + Math.floor(new Date().getTime() / 300000) + '"><\/script>');
     </script>

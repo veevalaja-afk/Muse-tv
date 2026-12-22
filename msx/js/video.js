@@ -10,6 +10,7 @@
  *    отдаём её встроенному плееру MSX.
  * 5) &keys=1 — кнопки пульта обрабатывает плагин (см. RemoteKeys): ◄► — соседние каналы
  *    (&arc=1 — запись: перемотка ∓1 мин), ▲ — к меню (канал играет фоном), ▼ — программа передач, цифры — номер канала.
+ *    &app=<адрес interaction-плагина> — ▼ показывает программу поверх видео (см. Guide), не прерывая его.
  * Параметры: ?url=<поток>&e=auto|native&alt=…&nat=…&keys=1&arc=1
  */
 function IptvVideo() {
@@ -366,6 +367,48 @@ function IptvVideo() {
  * MSX. «Назад» на Android до страницы не доходит, поэтому о возврате к видео узнаём от MSX:
  * свойство канала trigger:foreground → сообщение «fg» (handleData). Новый канал — плагин запускается заново.
  */
+/**
+ * Программа передач поверх видео (▼): guide.html?over=1 во фрейме, а само видео уменьшается в окошко
+ * справа вверху. Плеер не перезапускается — ни при открытии, ни по «Назад» нет буферизации.
+ * Фокус остаётся у этой страницы: нажатия передаёт фрейму RemoteKeys (Guide.key).
+ */
+var Guide = (function () {
+    var frame = null, keys = null;
+    function app() { return TVXServices.urlParams.get("app") || ""; }
+    function act(a) { TVXVideoPlugin.executeAction(a); }
+    function close() {
+        if (!frame) return;
+        document.documentElement.className = "";
+        frame.parentNode.removeChild(frame);
+        frame = null; keys = null;
+    }
+    // Мост для guide.js.
+    window.GuideHost = {
+        act: act,
+        load: function (cb) { TVXVideoPlugin.requestInteractionResponse("guide@" + app(), function (d) { if (frame) cb(d); }); },
+        ready: function (onKey) { keys = onKey; },
+        close: function () { close(); act("interaction:commit:message:overoff"); }
+    };
+    return {
+        can: function () { return !!app(); },
+        isOpen: function () { return !!frame; },
+        open: function () {
+            if (frame) return;
+            act("interaction:commit:message:over");
+            frame = document.createElement("iframe");
+            frame.id = "guide";
+            frame.src = "guide.html?over=1";
+            document.body.appendChild(frame);
+            document.documentElement.className = "guide";
+        },
+        /** Нажатие пульта. Пока фрейм грузится, работает только «Назад». */
+        key: function (e, isBack) {
+            if (keys) keys(e); else if (isBack) window.GuideHost.close();
+        },
+        close: close
+    };
+})();
+
 var RemoteKeys = (function () {
     var on = false, arc = false, forward = false, num = "", numTimer = null;
     var wantPanel = false; // панель плеера MSX просили (OK или перемотка записи); иначе — сразу убираем
@@ -404,6 +447,7 @@ var RemoteKeys = (function () {
         var c = e.keyCode, d;
         if (!on) return;
         e.preventDefault(); e.stopPropagation();
+        if (Guide.isOpen()) { Guide.key(e, !!BACK[c]); return; }
         if (forward) {
             pass(e);
             if (BACK[c]) forward = false;
@@ -427,6 +471,7 @@ var RemoteKeys = (function () {
             // Одинаково для эфира и записи: ▲ — список каналов, ▼ — программа передач; видео идёт в них окошком.
             case 38: release(); act("interaction:commit:message:keep"); return;
             case 40:
+                if (Guide.can()) { Guide.open(); return; }
                 release();
                 var pos = arc && window.arcPos ? window.arcPos() : 0;
                 act("interaction:commit:message:down" + (pos > 0 ? "." + pos : ""));
@@ -443,6 +488,7 @@ var RemoteKeys = (function () {
             // Меню поверх канала — видео маленьким окном; снова плеер — на весь экран.
             if (m === "bg") document.body.className = "mini";
             else if (m === "fg" || m === "pl") document.body.className = "";
+            if (m === "gclose") { Guide.close(); if (on) { forward = false; grab(); } return; }
             if (!on) return;
             // MSX сам показывает панель при запуске, переключении и возврате из меню ▲ — она мешает ▲ ▼.
             // Убираем её сразу; открывается она только по OK.
@@ -455,6 +501,7 @@ var RemoteKeys = (function () {
             on = P.get("keys") === "1";
             arc = P.get("arc") === "1";
             forward = false; num = ""; showNum(); wantPanel = false;
+            Guide.close();
             if (!on) return;
             act("player:hide"); // панель, открытая MSX при запуске канала
             if (!this.bound) {

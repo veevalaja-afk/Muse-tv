@@ -11,6 +11,10 @@
         /* Меню поверх канала (▲): видео маленьким окном — там, где у списка каналов картинка канала (справа вверху) */
         body.mini video { left: 59.5%; top: 13.2%; width: 34.6%; height: 24.6%; }
         body.mini #clock, body.mini #num, body.mini #status { display: none !important; }
+        /* Программа передач поверх видео (▼): видео — в окошке справа вверху, там же, где #win в guide.html */
+        #guide { position: absolute; left: 0; top: 0; width: 100%; height: 100%; border: 0; z-index: 3; }
+        html.guide video, html.guide body.mini video { z-index: 4; left: auto; right: 6.667vh; top: 2.963vh; width: 40.741vh; height: 22.963vh; }
+        html.guide #clock, html.guide #num, html.guide #status { display: none !important; }
         #status { display: none; position: absolute; left: 4%; right: 4%; bottom: 4%; padding: 12px 18px;
                   background: rgba(0,0,0,0.75); color: #fff; font-family: sans-serif; font-size: 2vw; line-height: 1.4;
                   border-radius: 0.5vw; }

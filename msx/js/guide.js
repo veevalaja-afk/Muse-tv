@@ -4,7 +4,8 @@
  *
  * Пульт: ◄ ► — передачи по времени, ▲ ▼ — каналы, ▲ с первой строки — кнопки «Папка» и «День»,
  * OK — смотреть (эфир или запись из архива), «Назад» — закрыть.
- * Открыт ▼ из эфира — этот канал идёт окошком справа вверху (D.win), «Назад» снова включает его на весь экран.
+ * Открыт ▼ при просмотре — страница лежит поверх плеера (?over=1, фрейм в video.html, см. Guide в video.js):
+ * видео не прерывается, плеер сам уменьшает его в окошко справа вверху, «Назад» просто закрывает фрейм.
  *
  * Список каналов даёт app.js (запрос «guide»), программу каждого канала берём из epg/c/<id>.json —
  * только для видимых строк. Запуск — сообщением «guide.<канал>.<начало передачи, мин | 0>».
@@ -20,7 +21,8 @@
     var full = {}, queue = [], loading = {}, active = 0;
 
     function $(id) { return document.getElementById(id); }
-    function act(a) { TVXVideoPlugin.executeAction(a); }
+    var HOST = /[?&]over=1(&|$)/.test(window.location.search) && window.parent !== window ? window.parent.GuideHost : null;
+    function act(a) { if (HOST) HOST.act(a); else TVXVideoPlugin.executeAction(a); }
     function nowMin() { return Math.floor(new Date().getTime() / 60000); }
     function two(n) { return n < 10 ? "0" + n : "" + n; }
     function hm(t) { var d = new Date(t * 60000); return two(d.getHours()) + ":" + two(d.getMinutes()); }
@@ -242,6 +244,7 @@
         e.preventDefault(); e.stopPropagation();
         if (BACK[c]) {
             if (mode === "pick") return closePick("head");
+            if (HOST) return HOST.close();
             return act("interaction:commit:message:" + (D && D.win ? "gback" : "bgexit"));
         }
         if (!D) return;
@@ -344,6 +347,15 @@
     scale();
     window.addEventListener("resize", scale);
 
+    if (HOST) { // поверх видео: с MSX говорит video.js, кнопки передаёт он же
+        document.addEventListener("DOMContentLoaded", function () {
+            openedAt = new Date().getTime();
+            document.body.className = "win";
+            HOST.ready(onKey);
+            HOST.load(start);
+        });
+        return;
+    }
     TVXPluginTools.onReady(function () {
         TVXVideoPlugin.setupPlayer(new Player());
         TVXVideoPlugin.init();
