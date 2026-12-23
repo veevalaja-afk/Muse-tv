@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.23.0";
+    var VERSION = "0.23.1";
     var BASE = window.location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");
     var SELF = window.location.href.replace(/[?#].*$/, ""); // plugin.html (или тестовая копия)
     // Адрес, с которым MSX загрузил плагин (стартовый — с «?v=…»). Все запросы шлём на него же: другой адрес
@@ -1272,6 +1272,11 @@
                 if (favOpen === FAV_ALL) q = channelList("★ Все каналы", favIds());
                 else for (i = 0; i < fl.length; i++) if (fl[i].g === favOpen) q = channelList("★ " + esc(PL.groups[favOpen]), fl[i].ids, "", fl[i].from);
                 if (!q) return favFoldersContent(fl);
+                // Телефон: ► и невидимой зоны справа для пальца нет — папки первой строкой, список обычной ширины.
+                if (touchMode()) {
+                    q.items.unshift({ id: "favdirs", icon: "folder", title: "Папки избранного", titleFooter: "{col:msx-white-soft}Сейчас: " + (favOpen === FAV_ALL ? "все каналы" : esc(PL.groups[favOpen])) + "{col}", enumerate: false, action: "interaction:commit", data: { a: "favopen", g: -1 } });
+                    return q;
+                }
                 // В конце списка (первым он перехватывал фокус по ►). При уходе на другой пункт меню снова открываются «Все каналы».
                 q.items.push({ title: "{ico:arrow-back} Все папки избранного", titleFooter: "", enumerate: false, action: "interaction:commit", data: { a: "favopen", g: -1 } });
                 return favRightKey(q);
@@ -1553,6 +1558,7 @@
                         "Тап по каналу — смотреть, свайп — листать список. Тап по видео — кнопки:{br}",
                         "{ico:event-note} программа канала   {ico:star} избранное   {ico:list} список каналов, видео идёт окошком{br}",
                         "{ico:skip-previous} {ico:skip-next} соседние каналы   {ico:fast-rewind} {ico:fast-forward} перемотка на минуту   {ico:eject} остановить{br}",
+                        "{ico:folder} Папки избранного — первая строка в «Избранном» (если избранных больше " + FAV_FLAT + ").{br}",
                         "«Назад» телефона: из списка — снова к видео, из видео — выйти и остановить.{br}{br}",
                         "Программа передач: epg.one, обновляется каждые 3 часа."
                     ] : [
