@@ -7,7 +7,7 @@
 (function () {
     "use strict";
 
-    var VERSION = "0.22.1";
+    var VERSION = "0.23.0";
     var BASE = window.location.href.replace(/[?#].*$/, "").replace(/[^\/]*$/, "");
     var SELF = window.location.href.replace(/[?#].*$/, ""); // plugin.html (или тестовая копия)
     // Адрес, с которым MSX загрузил плагин (стартовый — с «?v=…»). Все запросы шлём на него же: другой адрес
@@ -59,6 +59,23 @@
     function clockOn() { return Store.get("clock", false) === true; }
     function clockPos() { var p = Store.get("clockpos", "tr"); return CLOCK_POS.indexOf(p) < 0 ? "tr" : p; }
     function clockParam() { return clockOn() ? "&clk=" + clockPos() : ""; }
+    /**
+     * Управление «телефон»: MSX не отдаёт плагинам касания, на любой тап и свайп поверх видео он показывает
+     * свою панель. Поэтому на телефоне панель не прячем, а «Список» (▲) и «Программу» (▼) даём её кнопками.
+     * Пока не выбрано в настройках — определяем сами: мобильный браузер, сенсорный экран, маленький экран.
+     */
+    function touchMode() {
+        var v = Store.get("touch", null), scr = window.screen || {};
+        if (v === true || v === false) return v;
+        return /Mobile/i.test(navigator.userAgent) && navigator.maxTouchPoints > 0 && Math.min(scr.width, scr.height) <= 500;
+    }
+    /** Панель плеера на телефоне: вместо «Скрыть канал» (он есть и в программе канала) — список каналов. */
+    function touchButtons(p) {
+        if (!touchMode()) return;
+        p["button:speed:icon"] = "list";
+        p["button:speed:action"] = "interaction:commit:message:keep";
+        p["control:timeout"] = "6"; // пальцем до кнопок дольше, чем пультом
+    }
     /** Записывает в пункт действие воспроизведения выбранным плеером. */
     function setPlay(it, url, ch, tl) {
         var m = playerMode();
@@ -86,7 +103,7 @@
      */
     /** Кнопки пульта в нашем видеоплагине: ◄► — соседние каналы (в записи — перемотка), ▲ — список, ▼ — программа, цифры — номер канала. */
     /** app — адрес плагина: по нему видеоплагин сам запрашивает программу передач (▼) и показывает её поверх видео. */
-    function keysParam(tl) { return "&keys=1" + (tl && !tl.live ? "&arc=1" : "") + "&app=" + encodeURIComponent(ME); }
+    function keysParam(tl) { return "&keys=1" + (touchMode() ? "&touch=1" : "") + (tl && !tl.live ? "&arc=1" : "") + "&app=" + encodeURIComponent(ME); }
     function seekParam(ch, tl) {
         if (!canSeek(ch)) return "";
         var ts = Math.max(tl.ts, oldest(ch));
@@ -867,6 +884,7 @@
             "button:play_pause:display": "true"
         };
         seekButtons(p);
+        touchButtons(p);
         if (logo) { p["info:image"] = logo; p["info:size"] = "small"; p["info:round"] = "false"; }
         return p;
     }
@@ -1129,6 +1147,7 @@
             type: "list", headline: "Программа передач", extension: CLOCK, cache: false, template: { type: "control", layout: "0,0,12,1" },
             items: [{ icon: "info", label: "Здесь программа каналов из избранного. Добавить: долгое OK на канале в списке" }]
         };
+        if (touchMode()) return guideList();
         return {
             type: "pages", headline: "Программа передач", extension: CLOCK, cache: false,
             pages: [{ items: [{
@@ -1141,6 +1160,15 @@
                     "{col:msx-white}▲{col} с первой строки — папка и день{br}{col:msx-white}Назад{col} — закрыть{br}{br}При просмотре: {col:msx-white}▼{col} — программа, {col:msx-white}▲{col} — список каналов, «Назад» — снова к просмотру."
             }] }]
         };
+    }
+    /** Телефон: сетку телегида пальцем не листать (касания до неё не доходят) — каналы списком, тап — программа канала. */
+    function guideList() {
+        var q = channelList("Программа передач", favIds()), k;
+        for (k = 0; k < q.items.length; k++) {
+            q.items[k].action = "panel:" + req("epg." + q.items[k].id.substring(1) + ".0");
+            delete q.items[k].data;
+        }
+        return q;
     }
     function openGuide(win) {
         guideOn = true;
@@ -1343,6 +1371,7 @@
             "button:play_pause:display": "true"
         };
         seekButtons(r);
+        touchButtons(r);
         if (logo) { r["info:image"] = logo; r["info:size"] = "small"; r["info:round"] = "false"; }
         return r;
     }
@@ -1375,6 +1404,7 @@
         return { headline: esc(pl.name), cache: false, template: { type: "control", layout: "0,0,8,1" }, items: items };
     }
 
+    function touchName() { return touchMode() ? "телефон (касания)" : "пульт"; }
     function settingsContent() {
         var hc = PL ? hiddenChannels().length : 0, hg = PL ? hiddenGroups().length : 0;
         return {
@@ -1387,6 +1417,7 @@
                 { id: "clock", icon: "schedule", label: "Часы на экране плеера", extensionLabel: clockOn() ? "вкл" : "выкл", action: "interaction:commit", data: { a: "clock" } },
                 { id: "clockpos", icon: "open-with", label: "Где показывать часы", extensionLabel: CLOCK_NAMES[clockPos()], action: "interaction:commit", data: { a: "clockpos" } },
                 { id: "player", icon: "smart-display", label: "Видеоплеер", extensionLabel: PLAYER_NAMES[playerMode()], action: "interaction:commit", data: { a: "player" } },
+                { id: "touch", icon: "touch-app", label: "Управление", extensionLabel: touchName(), action: "interaction:commit", data: { a: "touch" } }
             ].concat(Sync.on() && PL ? [
                 { id: "sync", icon: "cloud-done", label: "Настройки на всех устройствах", extensionLabel: Sync.label(), action: "interaction:commit", data: { a: "sync" } }
             ] : [], [
@@ -1517,7 +1548,14 @@
             pages: [{
                 items: [{
                     type: "default", layout: "0,0,12,5", color: "msx-glass", headline: "Управление",
-                    text: [
+                    text: touchMode() ? [
+                        "{ico:touch-app} Включено управление касаниями. Вернуть пульт: Настройки → «Управление».{br}{br}",
+                        "Тап по каналу — смотреть, свайп — листать список. Тап по видео — кнопки:{br}",
+                        "{ico:event-note} программа канала   {ico:star} избранное   {ico:list} список каналов, видео идёт окошком{br}",
+                        "{ico:skip-previous} {ico:skip-next} соседние каналы   {ico:fast-rewind} {ico:fast-forward} перемотка на минуту   {ico:eject} остановить{br}",
+                        "«Назад» телефона: из списка — снова к видео, из видео — выйти и остановить.{br}{br}",
+                        "Программа передач: epg.one, обновляется каждые 3 часа."
+                    ] : [
                         "{ico:menu} Меню слева: избранное, поиск, программа передач избранных каналов, категории, " + (EFIR_APP ? "" : "плейлисты, ") + "настройки.{br}",
                         "{ico:live-tv} OK на канале — смотреть. В списке каналов: долгое OK — добавить / убрать из избранного.{br}В плеере: ◄ ► — соседние каналы, ▲ — список, ▼ — программа, цифры — номер канала, OK — панель,{br}",
                         "{ico:event-note} кнопка «программа» в панели — передачи по дням: ● эфир, {ico:history} запись, {ico:schedule} будущая.{br}",
@@ -1850,6 +1888,11 @@
                 Store.set("player", on);
                 act("update:content:player", { extensionLabel: PLAYER_NAMES[on] });
                 ok("Видеоплеер: " + PLAYER_NAMES[on]);
+                break;
+            case "touch":
+                Store.set("touch", !touchMode());
+                act("update:content:touch", { extensionLabel: touchName() });
+                ok(touchMode() ? "Управление касаниями: тап по видео — кнопки" : "Управление пультом");
                 break;
             case "clock":
                 on = !clockOn();

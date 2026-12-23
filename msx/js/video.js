@@ -410,6 +410,7 @@ var Guide = (function () {
 })();
 
 var RemoteKeys = (function () {
+    var touch = false; // телефон: панель плеера MSX — это и есть управление, сами её не прячем
     var on = false, arc = false, forward = false, num = "", numTimer = null;
     var wantPanel = false; // панель плеера MSX просили (OK или перемотка записи); иначе — сразу убираем
     // ▼ открыла панель MSX (программа канала). О её закрытии MSX не сообщает, поэтому фокус не отдаём, кнопки
@@ -499,7 +500,7 @@ var RemoteKeys = (function () {
             // MSX сам показывает панель при запуске, переключении и возврате из меню ▲ — она мешает ▲ ▼.
             // Убираем её сразу; открывается она только по OK.
             if (m === "pl" && panel && passed === 13) { wantPanel = true; panel = false; } // OK — панель плеера и нужна
-            if (m === "pl" && !wantPanel) {
+            if (m === "pl" && !wantPanel && !touch) {
                 if (panel) again = passed;
                 panel = false; passed = 0;
                 act("player:hide"); return;
@@ -514,6 +515,7 @@ var RemoteKeys = (function () {
             var P = TVXServices.urlParams;
             on = P.get("keys") === "1";
             arc = P.get("arc") === "1";
+            touch = P.get("touch") === "1";
             forward = false; num = ""; showNum(); wantPanel = false; panel = false; passed = again = 0;
             Guide.close();
             if (!on) return;
